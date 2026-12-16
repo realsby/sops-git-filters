@@ -68,6 +68,12 @@ sgf_test_setup() {
 	git config --global init.defaultBranch main
 	git config --global commit.gpgsign false
 	git config --global advice.detachedHead false
+	# A commit starts `git maintenance run --auto` in the background. git 2.54
+	# packs the loose objects as soon as two of them are in objects/17, and a
+	# `git clone` of that repository at the same moment fails ("failed to copy
+	# file"). gc.auto is for git before 2.29.
+	git config --global maintenance.auto false
+	git config --global gc.auto 0
 }
 
 # ── Assertions (a failed assertion ends the test) ────
