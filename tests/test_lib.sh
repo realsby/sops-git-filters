@@ -268,13 +268,14 @@ test_lib_dotenv_input() {
 
 test_lib_version_compare() {
 	load_lib
-	is sgf_version_ge 3.11.0 3.11.0
-	is sgf_version_ge 3.13.3 3.11.0
-	is sgf_version_ge 3.100.0 3.11.0
-	is sgf_version_ge 4.0.0 3.11.0
-	is_not sgf_version_ge 3.10.2 3.11.0
-	is_not sgf_version_ge 3.9.4 3.11.0
-	is_not sgf_version_ge 2.99.99 3.11.0
+	is sgf_version_ge 3.12.1 3.12.1
+	is sgf_version_ge 3.13.0 3.12.1
+	is sgf_version_ge 3.100.0 3.12.1
+	is sgf_version_ge 4.0.0 3.12.1
+	is_not sgf_version_ge 3.12.0 3.12.1
+	is_not sgf_version_ge 3.11.2 3.12.1
+	is_not sgf_version_ge 3.9.4 3.12.1
+	is_not sgf_version_ge 2.99.99 3.12.1
 	assert_ne "$(sgf_sops_version)" "" "version of the sops on PATH"
 }
 
@@ -436,6 +437,14 @@ sops_version=3.13.3"
 	# What is shown is printable: the document can come from anyone.
 	assert_eq "$(printf 'sops_age__list_0__map_recipient=age1\033[2Jx\n' | sgf_doc_keys dotenv)" \
 		$'1\tage age1?[2Jx' "a control character in a recipient"
+	# A long name comes out whole (a post-quantum age recipient has 1,959
+	# characters), so that two keys are compared by all of it.
+	local long
+	long="age1pq1$(printf '%1952s' '' | tr ' ' 'q')"
+	assert_eq "$(printf 'sops_age__list_0__map_recipient=%s\n' "${long}" | sgf_doc_keys dotenv)" \
+		$'1\tage '"${long}" "a recipient of 1,959 characters in a dotenv document"
+	assert_eq "$(sops_doc '"age": [{"recipient": "'"${long}"'", "enc": "x"}], "mac": "'"${ENC}"'", "version": "3.13.3"' | sgf_doc_keys json)" \
+		$'1\tage '"${long}" "a recipient of 1,959 characters in a json document"
 	# Not a SOPS document: no list, and a failure.
 	is_not sgf_doc_keys json <<<'{"data": "", "sops": {"age": [{"recipient": "age1", "x": "y"}]}}'
 }

@@ -100,7 +100,7 @@ What `clean-filter.sh` does on every `git add`, step by step:
 4. The file exists: decrypt the stored blob and compare the plaintexts.
    - It cannot be decrypted (no key, expired cloud session): **exit non-zero** with the `sops` error. The filter never re-encrypts blindly.
    - Identical: output the **existing** ciphertext. There is no new IV, so there is no false diff.
-   - Different: re-encrypt, for the keys `.sops.yaml` names now. When they are not those of the stored version, one line names the keys added and removed.
+   - Different: re-encrypt, for the keys `.sops.yaml` names now. When they are not those of the stored version, one line names the keys added and removed. A name of more than 200 characters (a post-quantum age recipient) is printed as its first 24 and last 8 characters and its length.
    - A run of the last 10 minutes answered the same question: give its answer again, without `sops` (see [What the clean filter remembers](#what-the-clean-filter-remembers)).
 5. Whatever `sops` returned is checked before git gets it: it must be a SOPS document with every value encrypted. If it is not, **exit non-zero**. (A creation rule with `encrypted_regex` and the like, or an old `sops`, can leave content in clear inside a valid-looking envelope.)
 
@@ -183,7 +183,7 @@ flowchart LR
     HOOKS -. "run harden-permissions.sh" .-> COPY
 ```
 
-`install.sh` checks `sops` (3.11.0 or newer) and stops on a `filter.sops.process` setting from another git config file. It copies `lib.sh`, `clean-filter.sh`, `smudge-filter.sh`, `merge-driver.sh` and `harden-permissions.sh` into `.git/sops-git-filters/`, and writes the filter, diff and merge settings into `.git/config` (`filter.sops.clean`, `filter.sops.smudge`, `filter.sops.required=true`, `diff.sops.textconv=cat`, `merge.sops.driver` and others), plus `core.trustctime=false` unless you set that yourself. Then it decrypts the working copies that still hold the ciphertext git holds (a fresh clone), runs `harden-permissions.sh` once and writes the five permission hooks (see [File modes](#file-modes)). It exits 3 when something is left to do (see [Setup walkthrough](#setup-walkthrough)).
+`install.sh` checks `sops` (3.12.1 or newer) and stops on a `filter.sops.process` setting from another git config file. It copies `lib.sh`, `clean-filter.sh`, `smudge-filter.sh`, `merge-driver.sh` and `harden-permissions.sh` into `.git/sops-git-filters/`, and writes the filter, diff and merge settings into `.git/config` (`filter.sops.clean`, `filter.sops.smudge`, `filter.sops.required=true`, `diff.sops.textconv=cat`, `merge.sops.driver` and others), plus `core.trustctime=false` unless you set that yourself. Then it decrypts the working copies that still hold the ciphertext git holds (a fresh clone), runs `harden-permissions.sh` once and writes the five permission hooks (see [File modes](#file-modes)). It exits 3 when something is left to do (see [Setup walkthrough](#setup-walkthrough)).
 
 ### File modes
 
@@ -194,8 +194,8 @@ flowchart LR
 - `git` ≥ 2.18, `bash` ≥ 3.2 (macOS stock bash is fine). The newest git feature the scripts use is `git config --type=path` (2.18); the `attr:` pathspec and `git rev-parse --absolute-git-dir` need 2.13, and `git add --renormalize`, which the messages tell you to run, 2.16. CI runs the tests with git 2.18 and with the current git of its Ubuntu, macOS and Windows runners. Two things need a newer git:
   - **The merge driver** (`merge=sops`, see [Merging secrets](#merging-secrets)) needs git 2.34 for `git merge`, `rebase`, `cherry-pick` and `revert`, and git 2.37 for `git stash pop` and `apply`. Older git merges with its "recursive" strategy, which runs the clean filter again on the file the driver merged. Encryption is randomized, so that gives other ciphertext than the driver's, and git stops: `add_cacheinfo failed to refresh for path '.env'; merge aborting`. The merged plaintext is then in the working tree, uncommitted, and no merge is in progress; `git checkout -- <file>` gets your version back. From those versions on git merges with the "ort" strategy, which does not check the file again.
   - **The permission hook after `git cherry-pick` and `git revert`** runs from git 2.25 on. Older git runs no hook after them, and the file keeps your umask mode until the next checkout, merge or commit.
-- [`sops`](https://github.com/getsops/sops) ≥ 3.11.0 on PATH. `install.sh` refuses older versions: up to 3.10.2, `sops` stores the whole file in clear when the matching `.sops.yaml` rule uses `encrypted_regex`, `unencrypted_regex`, `encrypted_suffix` or `unencrypted_suffix`. Tested up to 3.13.3. The checks accept only the metadata fields `sops` writes up to that release: if a later `sops` adds a field, its documents are refused (never let through) and the message names the field. Update this tool then.
-- A SOPS key backend: [age](https://github.com/FiloSottile/age) (simplest), or any KMS SOPS supports
+- [`sops`](https://github.com/getsops/sops) ≥ 3.12.1 on PATH (with GCP KMS, take 3.12.2 or newer: 3.12.1 also asks for the permission `serviceusage.services.use`). `install.sh` refuses older versions, for two reasons. `sops` 3.11.0 cannot decrypt with a post-quantum age key, and one such key in a key file makes it fail with every other key in that file too. And up to 3.10.2, `sops` stores the whole file in clear when the matching `.sops.yaml` rule uses `encrypted_regex`, `unencrypted_regex`, `encrypted_suffix` or `unencrypted_suffix`. Tested up to 3.13.3. The checks accept only the metadata fields `sops` writes up to that release: if a later `sops` adds a field, its documents are refused (never let through) and the message names the field. Update this tool then.
+- A SOPS key backend: [age](https://github.com/FiloSottile/age) (simplest; 1.3.0 or newer to make a post-quantum key), or any KMS SOPS supports
 
 ## Installation
 
@@ -248,11 +248,15 @@ Five steps, from nothing to encrypted secrets. All files go in the root of **you
 
 ```sh
 # Linux
-mkdir -p ~/.config/sops/age && age-keygen -o ~/.config/sops/age/keys.txt
+mkdir -p ~/.config/sops/age && age-keygen -pq -o ~/.config/sops/age/keys.txt
 # macOS
-mkdir -p "$HOME/Library/Application Support/sops/age" && age-keygen -o "$HOME/Library/Application Support/sops/age/keys.txt"
-# Public key: age1abc... ← goes into .sops.yaml
+mkdir -p "$HOME/Library/Application Support/sops/age" && age-keygen -pq -o "$HOME/Library/Application Support/sops/age/keys.txt"
+# Public key: age1pq1abc... ← goes into .sops.yaml
 ```
+
+`-pq` makes a post-quantum key: its public key starts with `age1pq1` and has about 2,000 characters. The flag needs age 1.3.0 or newer; an older `age-keygen` stops with an error. For an X25519 key (`age1...`, 62 characters), run `age-keygen -pq=false -o ...` instead (age before 1.3.0 has no such flag and makes X25519 keys only). Always write the flag: without it, the kind of key depends on the version, and from age 1.4.0 on a plain `age-keygen` writes a post-quantum key.
+
+A file is only as strong against a quantum computer as its weakest recipient. `sops` encrypts the same data key for each recipient, so one post-quantum recipient next to an X25519 one adds nothing: to get the protection, replace every X25519 recipient of that rule (see [Changing recipients](#changing-recipients-re-key)). The versions already in git history keep the recipients they had. `sops` does accept the two kinds in one file; the `age` program refuses to mix them.
 
 `sops` looks for the key in those two places by default. On macOS it does **not** read `~/.config/sops/age/keys.txt` unless `XDG_CONFIG_HOME` is set. A key anywhere else needs `export SOPS_AGE_KEY_FILE=/path/to/keys.txt` in your shell profile. Get this wrong and encryption still works (it needs only the public key in `.sops.yaml`) while every decryption fails.
 
@@ -263,8 +267,8 @@ creation_rules:
   - path_regex: \.env(\.[^/]+)?$     # .env, .env.local, prod.env
     key_groups:
       - age:
-          - age1abc...          # you
-          - age1xyz...          # break-glass key, stored offline
+          - age1pq1abc...       # you
+          - age1pq1xyz...       # break-glass key, stored offline
 ```
 
 **3. Mark files in `.gitattributes`** (see [`examples/gitattributes`](examples/gitattributes)):
@@ -579,7 +583,7 @@ The guard wants a *completely* encrypted SOPS document in the format set in `.so
 The filters and hooks are installed, but the listed files are tracked in plaintext: they were committed before the filter existed, or from a clone that never ran `install.sh`. Run `git add --renormalize -- <file>`, commit, and rotate those secrets: the plaintext stays in history.
 
 **`git add` fails with "sops did not encrypt … completely"**
-`sops` returned a document with content in clear, and the clean filter refused it. The matching `.sops.yaml` rule has `encrypted_regex`, `unencrypted_regex`, `encrypted_suffix` or `unencrypted_suffix` (give the SOPS-managed paths a rule of their own without those), a dotenv key ends in `_unencrypted`, or `sops` is older than 3.11.0. The line that starts with `Found:` says what the check saw. If it is "a key in the sops metadata that sops does not write", your `sops` is newer than this tool knows: update sops-git-filters. The guard and `install.sh` give the same reason next to each file they list.
+`sops` returned a document with content in clear, and the clean filter refused it. The matching `.sops.yaml` rule has `encrypted_regex`, `unencrypted_regex`, `encrypted_suffix` or `unencrypted_suffix` (give the SOPS-managed paths a rule of their own without those), a dotenv key ends in `_unencrypted`, or `sops` is 3.10.2 or older. The line that starts with `Found:` says what the check saw. If it is "a key in the sops metadata that sops does not write", your `sops` is newer than this tool knows: update sops-git-filters. The guard and `install.sh` give the same reason next to each file they list.
 
 **`git add`, `git status` or `git commit` fails with "holds NUL bytes"**
 The file is binary (a keystore, a DER certificate) or UTF-16 text. Its content cannot pass through this tool, which would store it without the NUL bytes, so it is refused. Store a text form (base64, PEM, UTF-8), or take `filter=sops` off that path and encrypt the file with `sops` by hand. Before v2.1.0 such a file was stored damaged with exit status 0: if you have one in git, restore the original from a backup, not from git.
@@ -597,7 +601,7 @@ The working copy of these secrets still holds the ciphertext git holds, but it i
 The file has a line the dotenv format would store in clear or not at all; the message names the line number. See [what the dotenv format refuses](#storage-formats-json-vs-dotenv).
 
 **`install.sh` stops with "sops X.Y.Z is too old"**
-Install `sops` 3.11.0 or newer. Older versions can store a whole file unencrypted (see [Requirements](#requirements)).
+Install `sops` 3.12.1 or newer. Older versions cannot decrypt with a post-quantum age key, and those up to 3.10.2 can store a whole file unencrypted (see [Requirements](#requirements)).
 
 **`git diff` errors with "unable to read files" on encrypted paths**
 Diffing managed files requires decryption (git routes the blobs through the smudge filter); without keys it fails loudly (list changed files with `git diff --stat` or `--no-textconv` instead). Re-run `install.sh` after key setup.
@@ -624,13 +628,13 @@ tests/run.sh            # everything
 tests/run.sh guard      # only the tests whose name contains "guard"
 ```
 
-Needs `git`, `sops` and `age-keygen` on PATH. Every test builds a throwaway repository with a throwaway age key. The runner restarts itself in an empty environment, so it reads nothing from your own git, sops or AWS configuration, and it never touches the network. `SGF_TOOL_DIR=<other checkout> tests/run.sh` runs the same tests against the scripts of another checkout, which is how a fix is shown to fail before and pass after.
+Needs `git`, `sops` and `age-keygen` on PATH. Every test builds a throwaway repository with a throwaway age key. The runner restarts itself in an empty environment, so it reads nothing from your own git, sops or AWS configuration, and it never touches the network. `SGF_TOOL_DIR=<other checkout> tests/run.sh` runs the same tests against the scripts of another checkout, which is how a fix is shown to fail before and pass after. `SGF_AGE_KEYS=classic` or `pq` picks the kind of age key the tests make (X25519, or post-quantum, which needs age 1.3.0); not set, they take what `age-keygen` writes by itself.
 
 Two tests drive the [pre-commit](https://pre-commit.com) framework (or `prek`) and are skipped when neither is on PATH. `SGF_HOOK_RUNNER=prek` picks the one to use, and `SGF_NO_SKIP=1` turns a skipped test into a failure, except for the tests that `SGF_ALLOW_SKIP` names (test names, separated by spaces). A selection that matches no test fails too. A test of something the system at hand lacks skips itself: a git feature newer than that git, Unix file modes, symbolic links, a file name the file system cannot hold.
 
-CI (`.github/workflows/tests.yml`) runs shellcheck and the suite on Linux and macOS, with the oldest `sops` that `install.sh` accepts and with a current one. It downloads `sops`, `age`, `prek` and shellcheck from their GitHub releases and checks each file against a SHA-256 pinned in the repository (`tests/ci-install-tools.sh`) before using it. The two hook tests run there with that `prek`, and `SGF_NO_SKIP=1` is set: a test that skips itself fails the job. One more job sets `core.autocrlf=true`, adds this repository as a submodule of a new repository, runs `install.sh` from it and commits a secret with the guard as the pre-commit hook: it fails when a script is checked out with CRLF line endings.
+CI (`.github/workflows/tests.yml`) runs shellcheck and the suite on Linux and macOS, with the oldest `sops` that `install.sh` accepts and with a current one, each with X25519 and with post-quantum age keys. It downloads `sops`, `age`, `prek` and shellcheck from their GitHub releases and checks each file against a SHA-256 pinned in the repository (`tests/ci-install-tools.sh`) before using it. The two hook tests run there with that `prek`, and `SGF_NO_SKIP=1` is set: a test that skips itself fails the job. One more job sets `core.autocrlf=true`, adds this repository as a submodule of a new repository, runs `install.sh` from it and commits a secret with the guard as the pre-commit hook: it fails when a script is checked out with CRLF line endings.
 
-Three more jobs run the suite where the scripts meet other tools. They are not required checks.
+Three more jobs run the suite where the scripts meet other tools, also with both kinds of key. They are not required checks.
 
 - **Windows**, in Git Bash, with the Windows builds of `git`, `sops`, `age` and `prek`. The tests of what NTFS does not have skip themselves (file modes, symbolic links, file names with `:` and the like, see [Limitations](#limitations)).
 - **Alpine Linux**, where `awk`, `sed`, `grep`, `find` and the rest are busybox. The job checks that `awk` is busybox's.

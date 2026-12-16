@@ -36,7 +36,7 @@ test_clean_names_the_keys_a_reencryption_adds_or_removes() {
 		printf 'A=3\n' >.env
 		run git add .env
 		assert_eq "${RC}" "0" "git add after recipient B was added (${format})"
-		assert_contains "${OUT}" "added: age ${AGE_PUB_B}" "the added key is named (${format})"
+		assert_contains "${OUT}" "added: age $(shown_key "${AGE_PUB_B}")" "the added key is named (${format})"
 		assert_not_contains "${OUT}" "removed:" "nothing removed (${format})"
 		git commit -q -m "A=3"
 
@@ -45,7 +45,7 @@ test_clean_names_the_keys_a_reencryption_adds_or_removes() {
 		printf 'A=4\n' >.env
 		run git add .env
 		assert_eq "${RC}" "0" "git add after recipient B was removed (${format})"
-		assert_contains "${OUT}" "removed: age ${AGE_PUB_B}" "the removed key is named (${format})"
+		assert_contains "${OUT}" "removed: age $(shown_key "${AGE_PUB_B}")" "the removed key is named (${format})"
 		assert_not_contains "${OUT}" "added:" "nothing added (${format})"
 		git commit -q -am "A=4, B removed"
 
@@ -55,10 +55,49 @@ test_clean_names_the_keys_a_reencryption_adds_or_removes() {
 		printf 'A=5\n' >.env
 		run git add .env
 		assert_eq "${RC}" "0" "git add after a key group was added (${format})"
-		assert_contains "${OUT}" "added: age ${AGE_PUB_B} (key group 2)" "the key and its group are named (${format})"
+		assert_contains "${OUT}" "added: age $(shown_key "${AGE_PUB_B}") (key group 2)" "the key and its group are named (${format})"
 		assert_not_contains "${OUT}" "removed:" "nothing removed by the change to key groups (${format})"
 		cd ..
 	done
+}
+
+# Key names are compared by every character: post-quantum recipients of
+# about 2,000 characters that differ at the end only are different keys.
+# And there may be many: the list here has 200 KB, more than one
+# environment variable can hold on Linux.
+test_clean_compares_long_key_names_whole() {
+	local other long
+	new_repo repo dotenv
+	write_sops_yaml "${AGE_PUB_B}"
+	printf 'A=1\n' >.env
+	git add .sops.yaml .env
+
+	# The stored version, as if it was encrypted for another key than B
+	# with the same start, and for 100 more that differ in their last three
+	# digits. sops does not protect the names (nothing checks them when key
+	# A decrypts the file).
+	other="${AGE_PUB_B%????????}xxxxxxxx"
+	long="age1pq1$(printf '%1949s' '' | tr ' ' 'q')"
+	{
+		stored .env | swap "${AGE_PUB_B}" "${other}"
+		awk -v long="${long}" 'BEGIN {
+			for (i = 100; i < 200; i++) {
+				print "sops_age__list_" i - 98 "__map_enc=x"
+				print "sops_age__list_" i - 98 "__map_recipient=" long i
+			}
+		}'
+	} >../forged
+	git update-index --cacheinfo "100644,$(git hash-object -w --stdin <../forged),.env"
+
+	printf 'A=2\n' >.env
+	run git add .env
+	assert_eq "${RC}" "0" "git add"
+	assert_contains "${OUT}" "added: age $(shown_key "${AGE_PUB_B}"); removed: " "the key that was added"
+	assert_contains "${OUT}" "age $(shown_key "${other}")" "the key with the same start that was removed"
+	assert_contains "${OUT}" "age $(shown_key "${long}100"), " "the first of the other keys"
+	assert_contains "${OUT}" "age $(shown_key "${long}199")" "the last of the other keys"
+	assert_eq "$(printf '%s\n' "${OUT}" | grep -o 'qqqqq[0-9]*' | grep -c '[0-9]$')" "100" "number of other keys named"
+	assert_eq "$(plain_of_stored .env dotenv)" "A=2" "the staged content"
 }
 
 # .sops.yaml decides who can decrypt, not variables left in the shell.
@@ -325,8 +364,10 @@ test_clean_refuses_a_forged_sops_document() {
 		id="$(blob_id .env)"
 
 		blob="$(stored .env)"
-		data="$(printf '%s\n' "${blob}" | grep -o 'ENC\[AES256_GCM,data:[^,]*' | head -1)"
-		data="${data#ENC[AES256_GCM,data:}"
+		# The first ENC[...] value. Not with `grep -o ... | head -1`: the MAC
+		# matches too, and grep fails (pipefail) when head is gone by then.
+		data="${blob#*ENC[AES256_GCM,data:}"
+		data="${data%%,*}"
 		printf '%s\n' "${blob}" | swap "data:${data}," "data:TXlQYXNzd29yZDEy," >.env
 		assert_contains "$(cat .env)" "data:TXlQYXNzd29yZDEy," "test fixture (${format})"
 		run git add .env
@@ -1049,10 +1090,10 @@ test_clean_cache_follows_a_change_of_sops_yaml() {
 	write_sops_yaml "${AGE_PUB_B}"
 	calls git status --porcelain
 	assert_eq "${CALLS}" "1 1" "git status after recipient B was added"
-	assert_contains "${ERR}" "added: age ${AGE_PUB_B}" "the added key is named"
+	assert_contains "${ERR}" "added: age $(shown_key "${AGE_PUB_B}")" "the added key is named"
 	calls git add .env
 	assert_eq "${CALLS}" "0 0" "git add after that git status"
-	assert_contains "${ERR}" "added: age ${AGE_PUB_B}" "the added key is named again"
+	assert_contains "${ERR}" "added: age $(shown_key "${AGE_PUB_B}")" "the added key is named again"
 	assert_contains "$(stored .env)" "${AGE_PUB_B}" "recipient B in the staged blob"
 	assert_eq "$(stored .env | SOPS_AGE_KEY_FILE="${AGE_KEY_B}" plain_of_stored_blob)" "A=2" "key B decrypts the staged blob"
 }
@@ -1093,7 +1134,7 @@ test_clean_cache_keeps_no_encryption_for_rules_changed_while_sops_ran() {
 	assert_eq "${OUT}" " M .env" "git status"
 	assert_eq "${CALLS}" "1 1" "git status"
 	assert_eq "$(cat .sops.yaml)" "$(cat ../new-rules.yaml)" "test fixture: the rules changed during the encryption"
-	assert_contains "${ERR}" "added: age ${AGE_PUB_B}" "test fixture: sops encrypted for the new rules"
+	assert_contains "${ERR}" "added: age $(shown_key "${AGE_PUB_B}")" "test fixture: sops encrypted for the new rules"
 	assert_eq "$(ls "$(cache_dir)")" "${entries}" "entries after that git status"
 
 	# The old rules again: a new encryption, for them, remembered as usual.

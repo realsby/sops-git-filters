@@ -30,7 +30,7 @@ if [[ $# -ne 2 ]]; then
 fi
 SOPS_VERSION="$1"
 DEST="$2"
-AGE_VERSION="1.3.2"
+AGE_VERSION="1.4.0"
 PREK_VERSION="0.5.3"
 
 # PREK_TARGET: the name prek gives the platform in its archive names. On
@@ -53,21 +53,21 @@ esac
 # pinned_sha256 <tool>-<version>-<os>-<arch>
 pinned_sha256() {
 	case "$1" in
-	sops-3.11.0-linux-amd64) echo 775f1384d55decfad228e7196a3f683791914f92a473f78fc47700531c29dfef ;;
-	sops-3.11.0-linux-arm64) echo c71d32f74b3a73ce283affe6ed36e221a8f1476c3d37963f60bd962fb1676681 ;;
-	sops-3.11.0-darwin-arm64) echo 45e7562b1f5d022c4d7a4e4c3d1b7b1a7ee6c328356629286cfd18a394b00e7c ;;
-	sops-3.11.0-darwin-amd64) echo c36583e178f7e83b947044b292e106e79615f7725f75cb147045fb0c81953e2b ;;
-	sops-3.11.0-windows-amd64) echo f3d74d83006954f0d8cf770ad7e5380504270ded5a62f33eb2548ce5461af3b3 ;;
+	sops-3.12.1-linux-amd64) echo cf3136d20a6004405c986a48e179c3c7a731f777fbf105a37bd5dac5c9047100 ;;
+	sops-3.12.1-linux-arm64) echo c7904d07bf1fb3ffdc329b0103ce70ff6a884aa7af7931427402bea0c09cc522 ;;
+	sops-3.12.1-darwin-arm64) echo 3a23c388e2d7b9beff306f4817d197698b1d9ddf01c10020470c94225435e901 ;;
+	sops-3.12.1-darwin-amd64) echo d6d296499e08d62325d933e4572fe8b6b9b11d0c08ee00d09b518a2731814c7b ;;
+	sops-3.12.1-windows-amd64) echo 161eff06643ca77cc0585099e0888d04897827162fd62bdb79cc1bcff933330f ;;
 	sops-3.13.3-linux-amd64) echo e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b ;;
 	sops-3.13.3-linux-arm64) echo 53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77 ;;
 	sops-3.13.3-darwin-arm64) echo b97c0d434aab577dc40310e8d22ff9e45eef4c80638ab978daae9b4681c59286 ;;
 	sops-3.13.3-darwin-amd64) echo 42162d5cef10b74fcf80a045a70e658d7ce6e63d6ea1be6f347e44015714468d ;;
 	sops-3.13.3-windows-amd64) echo a4a9a398858fe8b2ef72d9686d930bf7c5cece9be74ad83ac3b53cfdd70e6b1c ;;
-	age-1.3.2-linux-amd64) echo cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10 ;;
-	age-1.3.2-linux-arm64) echo 6b8dc4333c53a5a57c9e5834e3a48f92605d7154014cd07269ff3327db5d37f4 ;;
-	age-1.3.2-darwin-arm64) echo e2020b073c44f692685a24d6abc378817eb81ffaaf49fd0531ef8565f767f2f5 ;;
-	age-1.3.2-darwin-amd64) echo 1d1e4bc66e1427edad7739ae7616157de0e79db8b6d2a1497d7d9925fb06a539 ;;
-	age-1.3.2-windows-amd64) echo f48d8f8f9ebe903ab5027ed067652f2cc1db94bc206976430133b905dcd8e8c7 ;;
+	age-1.4.0-linux-amd64) echo 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd ;;
+	age-1.4.0-linux-arm64) echo 2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436 ;;
+	age-1.4.0-darwin-arm64) echo 4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876 ;;
+	age-1.4.0-darwin-amd64) echo 1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade ;;
+	age-1.4.0-windows-amd64) echo 127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f ;;
 	prek-0.5.3-linux-amd64) echo d4eae1f31c0817d0a9bfa532d4bb66df60a8b01f121def002021915e826c3d1f ;;
 	prek-0.5.3-linux-arm64) echo ad3fe48802a02ec82286ab842c4a09a4e1db765e402f1fcc016f75b6929ec480 ;;
 	prek-0.5.3-darwin-arm64) echo 6006cc4e69cfc86d55f4e407ca60ba960a521befa54fece94038639b1f4de381 ;;
@@ -103,6 +103,16 @@ fetch() {
 	echo "verified ${pin} (${actual})"
 }
 
+# unpack_zip <archive> <directory> <file in the archive...>
+# For Windows, with the tar.exe that Windows itself brings (bsdtar), which
+# reads zip files. Git Bash has nothing for them: its own tar is GNU tar,
+# and Git for Windows dropped unzip in 2.56.1.windows.2.
+unpack_zip() {
+	local archive="$1" dir="$2"
+	shift 2
+	"$(cygpath -S)/tar.exe" -xf "${archive}" -C "${dir}" "$@"
+}
+
 mkdir -p "${DEST}"
 DOWNLOADS="$(mktemp -d)"
 trap 'rm -rf "${DOWNLOADS}"' EXIT
@@ -121,7 +131,7 @@ install -m 0755 "${DOWNLOADS}/sops${EXE}" "${DEST}/sops${EXE}"
 if [[ "${OS}" == "windows" ]]; then
 	fetch "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-${OS}-${ARCH}.zip" \
 		"${DOWNLOADS}/age.zip" "age-${AGE_VERSION}-${OS}-${ARCH}"
-	unzip -q "${DOWNLOADS}/age.zip" age/age.exe age/age-keygen.exe -d "${DOWNLOADS}"
+	unpack_zip "${DOWNLOADS}/age.zip" "${DOWNLOADS}" age/age.exe age/age-keygen.exe
 else
 	fetch "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-${OS}-${ARCH}.tar.gz" \
 		"${DOWNLOADS}/age.tar.gz" "age-${AGE_VERSION}-${OS}-${ARCH}"
@@ -134,7 +144,7 @@ if [[ "${OS}" == "windows" ]]; then
 	fetch "https://github.com/j178/prek/releases/download/v${PREK_VERSION}/prek-${PREK_TARGET}.zip" \
 		"${DOWNLOADS}/prek.zip" "prek-${PREK_VERSION}-${OS}-${ARCH}"
 	mkdir "${DOWNLOADS}/prek-${PREK_TARGET}"
-	unzip -q "${DOWNLOADS}/prek.zip" prek.exe -d "${DOWNLOADS}/prek-${PREK_TARGET}"
+	unpack_zip "${DOWNLOADS}/prek.zip" "${DOWNLOADS}/prek-${PREK_TARGET}" prek.exe
 else
 	fetch "https://github.com/j178/prek/releases/download/v${PREK_VERSION}/prek-${PREK_TARGET}.tar.gz" \
 		"${DOWNLOADS}/prek.tar.gz" "prek-${PREK_VERSION}-${OS}-${ARCH}"

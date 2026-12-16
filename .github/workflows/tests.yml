@@ -49,7 +49,7 @@ jobs:
           "${RUNNER_TEMP}/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" -x ./*.sh tests/*.sh
 
   tests:
-    name: tests (${{ matrix.os }}, sops ${{ matrix.sops }})
+    name: tests (${{ matrix.os }}, sops ${{ matrix.sops }}, ${{ matrix.keys }})
     runs-on: ${{ matrix.os }}
     # About 1 minute on Linux and 6.5 on macOS, where the suite runs
     # twice (the second time with bash 3.2), before the tests with
@@ -62,9 +62,14 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
         # the oldest sops install.sh accepts, and the newest tested
-        sops: ["3.11.0", "3.13.3"]
+        sops: ["3.12.1", "3.13.3"]
+        # the age keys the tests make: X25519 (age1..., 62 characters), or
+        # post-quantum (age1pq1..., about 2,000 characters), which a plain
+        # age-keygen writes from age 1.4.0 on
+        keys: [classic, pq]
     env:
       SOPS_VERSION: ${{ matrix.sops }}
+      SGF_AGE_KEYS: ${{ matrix.keys }}
       # A test that skips itself fails the job here: nothing may go
       # untested without anyone noticing. The two tests that drive a hook
       # framework use the prek that the next step downloads.
@@ -126,7 +131,9 @@ jobs:
           fi
 
           export SOPS_AGE_KEY_FILE="${RUNNER_TEMP}/age-key.txt"
-          age-keygen -o "${SOPS_AGE_KEY_FILE}" 2>/dev/null
+          # The kind of key is named, as in the README: which one a plain
+          # age-keygen writes depends on its version.
+          age-keygen -pq -o "${SOPS_AGE_KEY_FILE}" 2>/dev/null
           printf 'creation_rules:\n  - age: %s\n' "$(age-keygen -y "${SOPS_AGE_KEY_FILE}")" >.sops.yaml
           cp "${tool}/examples/gitattributes" .gitattributes
           "${tool}/install.sh"
@@ -141,11 +148,16 @@ jobs:
   # Git for Windows: the scripts run in its bash (MSYS2), git and sops
   # are Windows programs. Not a required check.
   windows:
-    name: tests (windows-latest, Git Bash, sops 3.13.3)
+    name: tests (windows-latest, Git Bash, sops 3.13.3, ${{ matrix.keys }})
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        keys: [classic, pq]
     env:
       SOPS_VERSION: "3.13.3"
+      SGF_AGE_KEYS: ${{ matrix.keys }}
       SGF_NO_SKIP: "1"
       SGF_HOOK_RUNNER: prek
       # The tests of what NTFS through Git Bash cannot have skip
@@ -203,11 +215,16 @@ jobs:
   # scripts must not need GNU tools, nor the awk of macOS. Not a
   # required check.
   busybox:
-    name: tests (Alpine 3.24, busybox awk)
+    name: tests (Alpine 3.24, busybox awk, ${{ matrix.keys }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        keys: [classic, pq]
     env:
       SOPS_VERSION: "3.13.3"
+      SGF_AGE_KEYS: ${{ matrix.keys }}
       # By digest: the tag is a mutable pointer.
       ALPINE_IMAGE: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     steps:
@@ -223,6 +240,7 @@ jobs:
             --volume "${GITHUB_WORKSPACE}:/src:ro" \
             --volume "${RUNNER_TEMP}/tools:/tools:ro" \
             --env SGF_NO_SKIP=1 --env SGF_HOOK_RUNNER=prek \
+            --env SGF_AGE_KEYS="${SGF_AGE_KEYS}" \
             "${ALPINE_IMAGE}" sh -euc '
               apk add --no-cache --quiet bash git
               # What this job is for: awk must be the one of busybox.
@@ -242,11 +260,16 @@ jobs:
   # git 2.18, the oldest git the README names, from the packages of
   # Alpine 3.8 (with bash 4.4 and busybox 1.28). Not a required check.
   git-2-18:
-    name: tests (git 2.18, Alpine 3.8)
+    name: tests (git 2.18, Alpine 3.8, ${{ matrix.keys }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        keys: [classic, pq]
     env:
       SOPS_VERSION: "3.13.3"
+      SGF_AGE_KEYS: ${{ matrix.keys }}
       # By digest: the tag is a mutable pointer.
       ALPINE_IMAGE: alpine:3.8.5@sha256:2bb501e6173d9d006e56de5bce2720eb06396803300fe1687b58a7ff32bf4c14
     steps:
@@ -261,6 +284,7 @@ jobs:
             --volume "${GITHUB_WORKSPACE}:/src:ro" \
             --volume "${RUNNER_TEMP}/tools:/tools:ro" \
             --env SGF_NO_SKIP=1 --env SGF_HOOK_RUNNER=prek \
+            --env SGF_AGE_KEYS="${SGF_AGE_KEYS}" \
             --env SGF_ALLOW_SKIP="${ALLOW_SKIP}" \
             "${ALPINE_IMAGE}" sh -euc '
               apk add --no-cache --quiet bash git
