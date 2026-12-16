@@ -634,6 +634,8 @@ Two tests drive the [pre-commit](https://pre-commit.com) framework (or `prek`) a
 
 CI (`.github/workflows/tests.yml`) runs shellcheck and the suite on Linux and macOS, with the oldest `sops` that `install.sh` accepts and with a current one, each with X25519 and with post-quantum age keys. It downloads `sops`, `age`, `prek` and shellcheck from their GitHub releases and checks each file against a SHA-256 pinned in the repository (`tests/ci-install-tools.sh`) before using it. The two hook tests run there with that `prek`, and `SGF_NO_SKIP=1` is set: a test that skips itself fails the job. One more job sets `core.autocrlf=true`, adds this repository as a submodule of a new repository, runs `install.sh` from it and commits a secret with the guard as the pre-commit hook: it fails when a script is checked out with CRLF line endings.
 
+A second workflow (`.github/workflows/rolling.yml`) runs the suite every Saturday on Linux and macOS with the newest `sops`, `age`, `git`, bash and gawk from nixpkgs, so a release that breaks the filters shows here first. GitHub disables its schedule after 60 days without activity in this repository, so the run fails on the last two Saturdays before that day; `gh workflow enable rolling.yml` turns it on again afterwards.
+
 Three more jobs run the suite where the scripts meet other tools, also with both kinds of key. They are not required checks.
 
 - **Windows**, in Git Bash, with the Windows builds of `git`, `sops`, `age` and `prek`. The tests of what NTFS does not have skip themselves (file modes, symbolic links, file names with `:` and the like, see [Limitations](#limitations)).
