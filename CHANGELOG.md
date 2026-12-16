@@ -2,6 +2,38 @@
 
 Every release is a tag. The same notes are on the [releases page](https://github.com/realsby/sops-git-filters/releases). After an update, run `install.sh` again in every clone.
 
+## Unreleased
+
+### Why this is a major version
+
+`sops` 3.11.0 is no longer supported: **`install.sh` now needs `sops` 3.12.1 or newer and stops on an older one.** `age-keygen` writes post-quantum keys by itself from age 1.4.0 on, and `sops` 3.11.0 cannot decrypt with such a key. One of them in a key file makes it fail with every other key in that file too. Every `sops` this tool accepts now reads both kinds of age key. (Support came with 3.12.0, which was never released as binaries; 3.12.1 is the same code.)
+
+### Upgrading
+
+1. Install `sops` 3.12.1 or newer on every machine that uses the filters, CI included. With GCP KMS, take 3.12.2 or newer: 3.12.1 also asks for the permission `serviceusage.services.use`.
+2. Check out the tag in the submodule (or replace your vendored copy).
+3. Run `install.sh` in every clone.
+
+Secrets in git need no change, whichever `sops` wrote them, and X25519 keys keep working.
+
+### Behaviour changes
+
+- **`install.sh` refuses `sops` 3.11.0 and 3.12.0.** A clone that is already set up keeps running the copy installed before, until `install.sh` succeeds there.
+- **The line that names added and removed keys shortens a long name.** A post-quantum age recipient (`age1pq1...`) has 1,959 characters, and the clean filter printed the first 200 of them. It now prints the first 24 and the last 8 characters and the length. A name of up to 200 characters (an X25519 recipient, a KMS ARN) is printed whole, as before.
+
+### Fixed
+
+- **Two keys with the same first 200 characters counted as one**, so the clean filter did not name the new key when one replaced the other. Key names are now compared whole. What was encrypted, and for which keys, was right all the same.
+- When `sops` returns a document with content in clear, the clean filter names `sops` 3.10.2 or older as a possible cause, not every version below the minimum.
+
+### Documentation
+
+- `age-keygen -pq` and `age-keygen -pq=false` in place of a plain `age-keygen`, whose kind of key depends on its version; and why a post-quantum recipient next to an X25519 one adds nothing.
+
+### CI
+
+- The tests run with age 1.4.0, and with `sops` 3.12.1 in place of 3.11.0. Every test job but the `core.autocrlf` one runs twice, with X25519 and with post-quantum keys (`SGF_AGE_KEYS=classic` or `pq`).
+
 ## v3.2.0 — 2026-11-25
 
 [All changes since v3.1.0](https://github.com/realsby/sops-git-filters/compare/v3.1.0...v3.2.0)
