@@ -2,7 +2,12 @@
 # Every recipient listed can decrypt; add at least one break-glass key
 # that lives OUTSIDE the machines that normally use the repo.
 #
-# Generate an age key:  age-keygen -o key.txt   (public key is printed)
+# Generate an age key (the public key is printed):
+#   age-keygen -pq -o key.txt         post-quantum, age1pq1... (age >= 1.3.0)
+#   age-keygen -pq=false -o key.txt   X25519, age1... as in the rules below
+# Write the flag: from age 1.4.0 on a plain age-keygen writes a
+# post-quantum key, older ones an X25519 key. One post-quantum recipient
+# next to an X25519 one adds nothing: the weakest recipient counts.
 creation_rules:
   # Order matters: first matching rule wins.
   # .env, .env.local, .env.production, prod.env: the names that
