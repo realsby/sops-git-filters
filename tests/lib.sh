@@ -44,6 +44,17 @@ new_age_key() {
 	fi
 }
 
+# shown_key <key name> : the name as the clean filter prints it (see
+# say_key_change in clean-filter.sh): whole up to 200 characters, longer
+# ones as the first 24 and last 8 characters and the length.
+shown_key() {
+	if [[ ${#1} -gt 200 ]]; then
+		printf '%s...%s (%s characters)' "${1:0:24}" "${1:$((${#1} - 8))}" "${#1}"
+	else
+		printf '%s' "$1"
+	fi
+}
+
 sgf_test_setup() {
 	new_age_key "${SGF_TEST_ROOT}/keys/a.txt"
 	new_age_key "${SGF_TEST_ROOT}/keys/b.txt"

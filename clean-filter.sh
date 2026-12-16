@@ -322,17 +322,30 @@ say_key_change() { # <new document>
 	# The lines are "<key group> TAB <type> <name>" (lib.sh). The group is
 	# named only when a document has more than one.
 	#
+	# The two lists are compared by the whole name and go in on stdin, the
+	# old one first, an empty line between them: the environment has a size
+	# limit, and a post-quantum age recipient has about 2,000 characters.
+	# Such a name is printed as its first 24 and last 8 characters and its
+	# length; a name of up to 200 characters is printed whole.
+	#
 	# No variable name directly before a "(" (`added (x ? ...)`), not even
 	# with a space between: busybox awk up to 1.30 reads that as a call of
 	# a function of that name and fails ("Call to undefined function").
-	SGF_BEFORE="${before}" SGF_AFTER="${after}" SGF_FILE="${FILENAME}" awk '
+	printf '%s\n\n%s\n' "${before}" "${after}" | SGF_FILE="${FILENAME}" awk '
 	function group(x) { return substr(x, 1, index(x, "\t") - 1) + 0 }
-	function shown(x) {
-		return substr(x, index(x, "\t") + 1) (groups ? " (key group " group(x) ")" : "")
+	function shown(x,    s, p, name, n, suffix) {
+		s = substr(x, index(x, "\t") + 1)
+		p = index(s, " ")
+		name = substr(s, p + 1)
+		n = length(name)
+		if (n > 200) name = substr(name, 1, 24) "..." substr(name, n - 7) " (" n " characters)"
+		suffix = groups ? " (key group " group(x) ")" : ""
+		return substr(s, 1, p) name suffix
 	}
-	BEGIN {
-		nb = split(ENVIRON["SGF_BEFORE"], b, "\n")
-		na = split(ENVIRON["SGF_AFTER"], a, "\n")
+	$0 == "" { second = 1; next }
+	!second { b[++nb] = $0; next }
+	{ a[++na] = $0 }
+	END {
 		for (i = 1; i <= nb; i++) { old[b[i]] = 1; if (group(b[i]) > 1) groups = 1 }
 		for (i = 1; i <= na; i++) { new[a[i]] = 1; if (group(a[i]) > 1) groups = 1 }
 		for (i = 1; i <= na; i++) if (!(a[i] in old)) added = (added == "" ? "" : added ", ") shown(a[i])

@@ -403,12 +403,13 @@ function key_name(type) {
 }
 # One line per key entry: <group> TAB <type> <name>. Group 1 is the first
 # key group; a document without key_groups has that one group only. The
-# name is cut short and shown in printable ASCII only: a document from
-# someone else can hold anything there.
+# name is in printable ASCII only: a document from someone else can hold
+# anything there. It is whole, however long, so that two keys are told
+# apart by all of it (a post-quantum age recipient, age1pq1..., has about
+# 2,000 characters); the clean filter shortens it where it prints it.
 function print_key(group, type,    name) {
 	name = key_name(type)
 	gsub(/[^ -~]/, "?", name)
-	if (length(name) > 200) name = substr(name, 1, 200) "..."
 	print group "\t" type " " name
 }
 # A key name is repeated in a message only when it looks like a name.
