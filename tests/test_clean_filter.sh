@@ -364,8 +364,10 @@ test_clean_refuses_a_forged_sops_document() {
 		id="$(blob_id .env)"
 
 		blob="$(stored .env)"
-		data="$(printf '%s\n' "${blob}" | grep -o 'ENC\[AES256_GCM,data:[^,]*' | head -1)"
-		data="${data#ENC[AES256_GCM,data:}"
+		# The first ENC[...] value. Not with `grep -o ... | head -1`: the MAC
+		# matches too, and grep fails (pipefail) when head is gone by then.
+		data="${blob#*ENC[AES256_GCM,data:}"
+		data="${data%%,*}"
 		printf '%s\n' "${blob}" | swap "data:${data}," "data:TXlQYXNzd29yZDEy," >.env
 		assert_contains "$(cat .env)" "data:TXlQYXNzd29yZDEy," "test fixture (${format})"
 		run git add .env
