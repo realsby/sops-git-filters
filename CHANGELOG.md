@@ -7,6 +7,7 @@ Every release is a tag. The same notes are on the [releases page](https://github
 ### CI
 
 - The suite also runs every Saturday with the newest `sops`, `age` and `git` (`.github/workflows/rolling.yml`), not only with the pinned ones.
+- The throwaway repositories of the tests run no background `git maintenance`, which could make a `git clone` in a test fail with git 2.54.
 
 ## v4.0.0 — 2026-12-16
 
