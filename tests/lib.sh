@@ -7,9 +7,46 @@
 TOOL=utilities/sops-git-filters
 
 # ── One-time setup: throwaway keys and git identity ────
+# new_age_key <file> : a throwaway age key of the kind SGF_AGE_KEYS names
+#   classic  X25519 (age1..., 62 characters): what age-keygen writes by
+#            itself up to 1.3.2
+#   pq       ML-KEM-768 + X25519 (age1pq1..., about 2,000 characters):
+#            what age-keygen writes by itself from 1.4.0 on
+# Not set: what the age-keygen at hand writes by itself. The key is
+# checked: a run that asked for one kind never goes on with the other.
+new_age_key() {
+	local kind="${SGF_AGE_KEYS:-}" got="" flag=()
+	case "${kind}" in
+	classic)
+		# The flag came with age 1.3.0; older age-keygen has none and writes
+		# X25519 keys only.
+		case "$(age-keygen --help 2>&1 || true)" in
+		*-pq*) flag=(-pq=false) ;;
+		esac
+		;;
+	pq) flag=(-pq) ;;
+	"") ;;
+	*)
+		echo "tests: SGF_AGE_KEYS must be classic or pq, not '${kind}'" >&2
+		exit 2
+		;;
+	esac
+	# Whatever goes wrong here (no -pq before 1.3.0, say), the check below
+	# finds no key and says so.
+	age-keygen ${flag[@]+"${flag[@]}"} -o "$1" 2>/dev/null || true
+	case "$(age-keygen -y "$1" 2>/dev/null || true)" in
+	age1pq1*) got=pq ;;
+	age1*) got=classic ;;
+	esac
+	if [[ -z "${got}" || (-n "${kind}" && "${kind}" != "${got}") ]]; then
+		echo "tests: asked age-keygen for a ${kind:-default} age key, got ${got:-none} (SGF_AGE_KEYS; pq needs age 1.3.0 or newer)" >&2
+		exit 2
+	fi
+}
+
 sgf_test_setup() {
-	age-keygen -o "${SGF_TEST_ROOT}/keys/a.txt" 2>/dev/null
-	age-keygen -o "${SGF_TEST_ROOT}/keys/b.txt" 2>/dev/null
+	new_age_key "${SGF_TEST_ROOT}/keys/a.txt"
+	new_age_key "${SGF_TEST_ROOT}/keys/b.txt"
 	AGE_PUB_A="$(age-keygen -y "${SGF_TEST_ROOT}/keys/a.txt")"
 	AGE_PUB_B="$(age-keygen -y "${SGF_TEST_ROOT}/keys/b.txt")"
 	AGE_KEY_B="${SGF_TEST_ROOT}/keys/b.txt"
