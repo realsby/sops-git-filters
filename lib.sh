@@ -32,8 +32,16 @@
 # shellcheck disable=SC2034  # read by install.sh
 SGF_VERSION="3.2.0"
 
-# Oldest sops this tool accepts. Up to 3.10.2, sops applies a creation
-# rule's encrypted_regex / unencrypted_regex / encrypted_suffix /
+# Oldest sops this tool accepts: the first release that reads both kinds
+# of age key, X25519 (age1...) and post-quantum (age1pq1...), which
+# age-keygen writes by itself from age 1.4.0 on. sops 3.11.0 does not only
+# fail to decrypt with a post-quantum key: one such key in a key file, and
+# it uses none of the others in that file either. (Support came with
+# 3.12.0, whose release failed: the tag exists, without binaries, and
+# 3.12.1 is the same code.)
+#
+# Never go below 3.11.0, whatever the keys. Up to 3.10.2, sops applies a
+# creation rule's encrypted_regex / unencrypted_regex / encrypted_suffix /
 # unencrypted_suffix to the single "data" key of the binary store, and
 # when the rule does not select that key the whole file is stored in
 # clear inside a SOPS envelope. 3.11.0 ignores those options for the
@@ -44,7 +52,7 @@ SGF_VERSION="3.2.0"
 # as the file: on Windows sops is a Windows program, and Git Bash hands
 # it that path as C:\proc\self\fd\0, which does not exist there.
 # shellcheck disable=SC2034  # read by install.sh and clean-filter.sh
-SGF_MIN_SOPS_VERSION="3.11.0"
+SGF_MIN_SOPS_VERSION="3.12.1"
 
 # ── Storage format ────────────────────────────────────────────────
 # sgf_store_format <repo root>

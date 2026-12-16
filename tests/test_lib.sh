@@ -268,13 +268,14 @@ test_lib_dotenv_input() {
 
 test_lib_version_compare() {
 	load_lib
-	is sgf_version_ge 3.11.0 3.11.0
-	is sgf_version_ge 3.13.3 3.11.0
-	is sgf_version_ge 3.100.0 3.11.0
-	is sgf_version_ge 4.0.0 3.11.0
-	is_not sgf_version_ge 3.10.2 3.11.0
-	is_not sgf_version_ge 3.9.4 3.11.0
-	is_not sgf_version_ge 2.99.99 3.11.0
+	is sgf_version_ge 3.12.1 3.12.1
+	is sgf_version_ge 3.13.0 3.12.1
+	is sgf_version_ge 3.100.0 3.12.1
+	is sgf_version_ge 4.0.0 3.12.1
+	is_not sgf_version_ge 3.12.0 3.12.1
+	is_not sgf_version_ge 3.11.2 3.12.1
+	is_not sgf_version_ge 3.9.4 3.12.1
+	is_not sgf_version_ge 2.99.99 3.12.1
 	assert_ne "$(sgf_sops_version)" "" "version of the sops on PATH"
 }
 

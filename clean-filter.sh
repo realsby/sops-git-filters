@@ -382,7 +382,8 @@ encrypt_input() {
 		[[ -z "${why}" ]] || echo "       Found: ${why}." >&2
 		echo "       Likely cause: the matching .sops.yaml rule has encrypted_regex, unencrypted_regex," >&2
 		echo "       encrypted_suffix or unencrypted_suffix (this filter needs the whole file encrypted)," >&2
-		echo "       or sops is older than ${SGF_MIN_SOPS_VERSION}. Keys ending in _unencrypted are refused too." >&2
+		echo "       or sops is 3.10.2 or older (this tool needs ${SGF_MIN_SOPS_VERSION}). Keys ending in" >&2
+		echo "       _unencrypted are refused too." >&2
 		echo "       If a key that sops does not write was found: your sops is newer than this" >&2
 		echo "       tool knows. Update sops-git-filters." >&2
 		return 1
