@@ -103,6 +103,16 @@ fetch() {
 	echo "verified ${pin} (${actual})"
 }
 
+# unpack_zip <archive> <directory> <file in the archive...>
+# For Windows, with the tar.exe that Windows itself brings (bsdtar), which
+# reads zip files. Git Bash has nothing for them: its own tar is GNU tar,
+# and Git for Windows dropped unzip in 2.56.1.windows.2.
+unpack_zip() {
+	local archive="$1" dir="$2"
+	shift 2
+	"$(cygpath -S)/tar.exe" -xf "${archive}" -C "${dir}" "$@"
+}
+
 mkdir -p "${DEST}"
 DOWNLOADS="$(mktemp -d)"
 trap 'rm -rf "${DOWNLOADS}"' EXIT
@@ -121,7 +131,7 @@ install -m 0755 "${DOWNLOADS}/sops${EXE}" "${DEST}/sops${EXE}"
 if [[ "${OS}" == "windows" ]]; then
 	fetch "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-${OS}-${ARCH}.zip" \
 		"${DOWNLOADS}/age.zip" "age-${AGE_VERSION}-${OS}-${ARCH}"
-	unzip -q "${DOWNLOADS}/age.zip" age/age.exe age/age-keygen.exe -d "${DOWNLOADS}"
+	unpack_zip "${DOWNLOADS}/age.zip" "${DOWNLOADS}" age/age.exe age/age-keygen.exe
 else
 	fetch "https://github.com/FiloSottile/age/releases/download/v${AGE_VERSION}/age-v${AGE_VERSION}-${OS}-${ARCH}.tar.gz" \
 		"${DOWNLOADS}/age.tar.gz" "age-${AGE_VERSION}-${OS}-${ARCH}"
@@ -134,7 +144,7 @@ if [[ "${OS}" == "windows" ]]; then
 	fetch "https://github.com/j178/prek/releases/download/v${PREK_VERSION}/prek-${PREK_TARGET}.zip" \
 		"${DOWNLOADS}/prek.zip" "prek-${PREK_VERSION}-${OS}-${ARCH}"
 	mkdir "${DOWNLOADS}/prek-${PREK_TARGET}"
-	unzip -q "${DOWNLOADS}/prek.zip" prek.exe -d "${DOWNLOADS}/prek-${PREK_TARGET}"
+	unpack_zip "${DOWNLOADS}/prek.zip" "${DOWNLOADS}/prek-${PREK_TARGET}" prek.exe
 else
 	fetch "https://github.com/j178/prek/releases/download/v${PREK_VERSION}/prek-${PREK_TARGET}.tar.gz" \
 		"${DOWNLOADS}/prek.tar.gz" "prek-${PREK_VERSION}-${OS}-${ARCH}"

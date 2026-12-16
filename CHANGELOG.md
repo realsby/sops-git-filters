@@ -33,6 +33,7 @@ Secrets in git need no change, whichever `sops` wrote them, and X25519 keys keep
 ### CI
 
 - The tests run with age 1.4.0, and with `sops` 3.12.1 in place of 3.11.0. Every test job but the `core.autocrlf` one runs twice, with X25519 and with post-quantum keys (`SGF_AGE_KEYS=classic` or `pq`).
+- The Windows jobs no longer need `unzip`, which Git for Windows dropped in 2.56.1.windows.2: they unpack `age` and `prek` with the `tar.exe` of Windows.
 
 ## v3.2.0 — 2026-11-25
 
