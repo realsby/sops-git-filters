@@ -2,11 +2,15 @@
 
 Every release is a tag. The same notes are on the [releases page](https://github.com/realsby/sops-git-filters/releases). After an update, run `install.sh` again in every clone.
 
-## Unreleased
+## v4.0.1 — 2026-12-17
+
+[All changes since v4.0.0](https://github.com/realsby/sops-git-filters/compare/v4.0.0...v4.0.1)
+
+**Only tests and CI changed.** Apart from the version number, the scripts are those of v4.0.0, so there is no hurry to update. If you do update, run `install.sh` again in every clone: until then the clean filter, the smudge filter, the merge driver and the hooks say on stderr that the installed copy is v4.0.0.
 
 ### CI
 
-- The suite also runs every Saturday with the newest `sops`, `age` and `git` (`.github/workflows/rolling.yml`), not only with the pinned ones.
+- The suite also runs every Saturday with the newest `sops`, `age` and `git` (`.github/workflows/rolling.yml`), not only with the pinned ones. GitHub disables such a schedule after 60 days without activity, so the run fails on the last two Saturdays before that.
 - The throwaway repositories of the tests run no background `git maintenance`, which could make a `git clone` in a test fail with git 2.54.
 
 ## v4.0.0 — 2026-12-16

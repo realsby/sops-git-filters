@@ -30,7 +30,7 @@
 # within the first 8 KiB of this file: it is read as text, never by
 # running the file, and only that much of the file is read.
 # shellcheck disable=SC2034  # read by install.sh
-SGF_VERSION="4.0.0"
+SGF_VERSION="4.0.1"
 
 # Oldest sops this tool accepts: the first release that reads both kinds
 # of age key, X25519 (age1...) and post-quantum (age1pq1...), which
