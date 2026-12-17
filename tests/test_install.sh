@@ -160,22 +160,27 @@ test_install_accepts_conf_without_store_format() {
 	assert_eq "$(cat .env)" "A=1" "working copy after install.sh"
 }
 
-# Up to 3.10.2 sops can store a whole file in clear (see lib.sh).
+# Up to 3.10.2 sops can store a whole file in clear, and up to 3.11.0 it
+# reads no key from a key file that holds a post-quantum one (see lib.sh).
 test_install_refuses_old_sops() {
+	local version
 	new_repo repo
 	stub ../fakebin sops <<'STUB'
 case " $* " in
-*" --version "*) echo "sops 3.10.2"; exit 0 ;;
+*" --version "*) echo "sops ${FAKE_SOPS_VERSION}"; exit 0 ;;
 esac
 exec "${REAL}" "$@"
 STUB
-	git config --local --unset filter.sops.required
-	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
-	assert_eq "${RC}" "1" "install.sh exit status"
-	assert_contains "${OUT}" "3.10.2 is too old" "install.sh message"
-	assert_contains "${OUT}" "3.11.0" "install.sh message"
-	# Refused, but an existing setup is fail-closed again.
-	assert_eq "$(git config --local --get filter.sops.required)" "true" "filter.sops.required after a refused install"
+	for version in 3.10.2 3.11.0; do
+		git config --local --unset filter.sops.required
+		run env PATH="${PWD}/../fakebin:${PATH}" FAKE_SOPS_VERSION="${version}" "${TOOL}/install.sh"
+		assert_eq "${RC}" "1" "install.sh exit status (sops ${version})"
+		assert_contains "${OUT}" "sops ${version} is too old; sops-git-filters needs 3.12.1 or newer" "install.sh message"
+		# Refused, but an existing setup is fail-closed again.
+		assert_eq "$(git config --local --get filter.sops.required)" "true" "filter.sops.required after a refused install (sops ${version})"
+	done
+	run env PATH="${PWD}/../fakebin:${PATH}" FAKE_SOPS_VERSION=3.12.1 "${TOOL}/install.sh"
+	assert_eq "${RC}" "0" "install.sh exit status (sops 3.12.1)"
 }
 
 # An incomplete copy of the tool (lib.sh was not copied along): install.sh

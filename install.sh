@@ -104,7 +104,7 @@
 # ║       bytes. See the lists printed at the end.                   ║
 # ║                                                                  ║
 # ║  Requires:                                                       ║
-# ║    - sops >= 3.11.0 on PATH                                      ║
+# ║    - sops >= 3.12.1 on PATH                                      ║
 # ║    - .sops.yaml in the target repo root (creation rules / keys)  ║
 # ║    - .gitattributes with `filter=sops diff=sops` on target files ║
 # ╚══════════════════════════════════════════════════════════════════╝
@@ -195,9 +195,11 @@ if ! command -v sops >/dev/null 2>&1; then
 fi
 
 # ── Minimum sops version ────
-# Older releases can store a file in clear inside a SOPS envelope (see
-# SGF_MIN_SOPS_VERSION in lib.sh). clean-filter.sh would refuse such a
-# result, so nothing leaks, but every `git add` would fail. Say so now.
+# Why this one: see SGF_MIN_SOPS_VERSION in lib.sh. An older sops cannot
+# decrypt with a post-quantum age key: with such a key, every checkout of
+# a secret would stop. One up to 3.10.2 can also store a file in clear
+# inside a SOPS envelope; clean-filter.sh would refuse such a result, so
+# nothing leaks, but every `git add` would fail. Say so now.
 SOPS_VERSION="$(sgf_sops_version)"
 if [[ -z "${SOPS_VERSION}" ]]; then
 	echo "Error: could not read the version of $(command -v sops) ('sops --version')." >&2
@@ -205,8 +207,10 @@ if [[ -z "${SOPS_VERSION}" ]]; then
 fi
 if ! sgf_version_ge "${SOPS_VERSION}" "${SGF_MIN_SOPS_VERSION}"; then
 	echo "Error: sops ${SOPS_VERSION} is too old; sops-git-filters needs ${SGF_MIN_SOPS_VERSION} or newer." >&2
-	echo "Up to 3.10.2, sops can leave a whole file unencrypted when the matching" >&2
-	echo ".sops.yaml rule uses encrypted_regex, unencrypted_regex or a suffix option." >&2
+	echo "Before 3.12.0, sops cannot decrypt with a post-quantum age key, nor with any other" >&2
+	echo "key in a key file that holds one. Up to 3.10.2, it can also leave a whole file" >&2
+	echo "unencrypted when the matching .sops.yaml rule uses encrypted_regex," >&2
+	echo "unencrypted_regex or a suffix option." >&2
 	exit 1
 fi
 

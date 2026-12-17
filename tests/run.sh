@@ -22,6 +22,12 @@
 # ║                         have, named one by one)                  ║
 # ║    SGF_HOOK_RUNNER=prek the hook framework for the pre-commit    ║
 # ║                         tests (default: pre-commit, then prek)   ║
+# ║    SGF_AGE_KEYS=classic|pq                                       ║
+# ║                         the kind of age key the tests make:      ║
+# ║                         X25519, or post-quantum (needs age 1.3.0 ║
+# ║                         or newer). Default: what age-keygen      ║
+# ║                         writes by itself (post-quantum from age  ║
+# ║                         1.4.0 on)                                ║
 # ╚══════════════════════════════════════════════════════════════════╝
 
 set -euo pipefail
@@ -80,6 +86,7 @@ if [[ "${SGF_TEST_INNER:-}" != "1" ]]; then
 		SGF_NO_SKIP="${SGF_NO_SKIP:-}" \
 		SGF_ALLOW_SKIP="${SGF_ALLOW_SKIP:-}" \
 		SGF_HOOK_RUNNER="${SGF_HOOK_RUNNER:-}" \
+		SGF_AGE_KEYS="${SGF_AGE_KEYS:-}" \
 		${windows_env[@]+"${windows_env[@]}"} \
 		bash "${HERE}/run.sh" "$@"
 fi
