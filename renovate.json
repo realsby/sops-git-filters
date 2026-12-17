@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "At most one pull request a week, on Monday morning, with every update. Security fixes come at once, in a pull request of their own. By hand: sops, age, prek and shellcheck, whose SHA-256 sums Renovate cannot compute, and the Alpine images, which sit in env values that Renovate does not read (Alpine 3.8 stays on purpose: it brings git 2.18).",
+  "description": "Updates come on Monday morning, all in one pull request, which then stays as it is until the next Monday. A release is taken once it is a week old: a tag that was pushed by mistake or by an attacker is usually withdrawn by then. Security fixes come at once, in a pull request of their own. By hand: sops, age, prek and shellcheck, whose SHA-256 sums Renovate cannot compute, and the Alpine images, which sit in env values that Renovate does not read (Alpine 3.8 stays on purpose: it brings git 2.18).",
   "extends": [
     "config:recommended",
     "helpers:pinGitHubActionDigests",
@@ -8,7 +8,8 @@
   ],
   "timezone": "Europe/Amsterdam",
   "schedule": ["* 0-11 * * 1"],
-  "minimumReleaseAge": "3 days",
+  "updateNotScheduled": false,
+  "minimumReleaseAge": "7 days",
   "automerge": false,
   "separateMajorMinor": false,
   "packageRules": [
