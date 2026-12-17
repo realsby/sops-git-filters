@@ -1,6 +1,26 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "At most one pull request a week, on Monday morning, with every update. Security fixes come at once, in a pull request of their own. By hand: sops, age, prek and shellcheck, whose SHA-256 sums Renovate cannot compute, and the Alpine images, which sit in env values that Renovate does not read (Alpine 3.8 stays on purpose: it brings git 2.18).",
   "extends": [
-    "config:recommended"
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    ":semanticCommitsDisabled"
+  ],
+  "timezone": "Europe/Amsterdam",
+  "schedule": ["* 0-11 * * 1"],
+  "minimumReleaseAge": "3 days",
+  "automerge": false,
+  "separateMajorMinor": false,
+  "packageRules": [
+    {
+      "description": "One pull request for all updates, major ones included",
+      "matchPackageNames": ["*"],
+      "groupName": "all dependencies"
+    },
+    {
+      "description": "The runner images stay: the required checks on main carry ubuntu-24.04 and macos-15 in their names, so a pull request that changes them can never pass",
+      "matchDatasources": ["github-runners"],
+      "enabled": false
+    }
   ]
 }
