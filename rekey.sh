@@ -123,44 +123,50 @@ failed=0
 # writes is checked by hand: a file counts as re-keyed only when git
 # really took the new version.
 rekey_entry() {
-	local mode="$1" oid="$2" stage="$3" path="$4" copy new_oid output
+	local mode="$1" oid="$2" stage="$3" path="$4" shown copy new_oid output
+	# The name as the messages print it (lib.sh).
+	sgf_quote_name "${path}"
+	shown="${REPLY}"
 	case "${mode}:${stage}" in
 	120000:* | 160000:*) ;; # symlink or submodule: never filtered
 	*:0)
 		copy="${WORK}/${path}"
 		if ! mkdir -p "$(dirname "${copy}")" ||
 			! git cat-file blob "${oid}" >"${copy}"; then
-			echo "FAILED  ${path}: could not copy the stored version (see the message above)" >&2
+			echo "FAILED  ${shown}: could not copy the stored version (see the message above)" >&2
 			failed=$((failed + 1))
 		elif ! sgf_blob_is_sops_doc "${STORE_FORMAT}" "${oid}"; then
-			echo "FAILED  ${path}: the stored version is not a SOPS document in the ${STORE_FORMAT} format (run install.sh for details)" >&2
+			echo "FAILED  ${shown}: the stored version is not a SOPS document in the ${STORE_FORMAT} format (run install.sh for details)" >&2
 			failed=$((failed + 1))
 		elif ! output="$(sops --config "${WORK}/.sops.yaml" updatekeys --yes --input-type "${STORE_FORMAT}" "${copy}" 2>&1)"; then
-			echo "FAILED  ${path}: sops updatekeys said:" >&2
-			printf '%s\n' "${output}" | sed 's/^/          /' >&2
+			echo "FAILED  ${shown}: sops updatekeys said:" >&2
+			# sops names the copy it was given, with the raw name in its path:
+			# its control characters become "?" (an ESC would reach the
+			# terminal), and every line stays indented under this one.
+			printf '%s\n' "${output}" | sed 's/[[:cntrl:]]/?/g; s/^/          /' >&2
 			failed=$((failed + 1))
 		elif ! new_oid="$(git hash-object --no-filters -- "${copy}")"; then
-			echo "FAILED  ${path}: could not read what sops updatekeys wrote (see the message above)" >&2
+			echo "FAILED  ${shown}: could not read what sops updatekeys wrote (see the message above)" >&2
 			failed=$((failed + 1))
 		elif [[ "${new_oid}" == "${oid}" ]]; then
 			unchanged=$((unchanged + 1))
 		elif ! sgf_is_sops_doc "${STORE_FORMAT}" "$(cat "${copy}")"; then
-			echo "FAILED  ${path}: sops updatekeys returned something that is not a SOPS document" >&2
+			echo "FAILED  ${shown}: sops updatekeys returned something that is not a SOPS document" >&2
 			failed=$((failed + 1))
 		elif [[ "${DRY_RUN}" -eq 1 ]]; then
-			echo "would re-key  ${path}"
+			echo "would re-key  ${shown}"
 			rekeyed=$((rekeyed + 1))
 		elif git hash-object -w --no-filters -- "${copy}" >/dev/null &&
 			git update-index --cacheinfo "${mode}" "${new_oid}" "${path}"; then
-			echo "re-keyed  ${path}"
+			echo "re-keyed  ${shown}"
 			rekeyed=$((rekeyed + 1))
 		else
-			echo "FAILED  ${path}: git could not stage the re-keyed version (see the message above); the index still holds the old one" >&2
+			echo "FAILED  ${shown}: git could not stage the re-keyed version (see the message above); the index still holds the old one" >&2
 			failed=$((failed + 1))
 		fi
 		;;
 	*)
-		echo "FAILED  ${path}: unmerged (conflict in progress); resolve it first" >&2
+		echo "FAILED  ${shown}: unmerged (conflict in progress); resolve it first" >&2
 		failed=$((failed + 1))
 		;;
 	esac

@@ -92,6 +92,73 @@ test_names_awkward_file_names_round_trip() {
 	skip_if_refused
 }
 
+# A file name with a control character is printed as git prints it: in
+# double quotes, with C-style escapes. A newline in the name cannot start
+# a line of its own in a message, nor an ESC a terminal escape (audit
+# SEC-007). Every script that names a file, each with such a name. The
+# filters and the merge driver get the name as an argument, as git gives
+# it; the others find it in the index. No file of that name is made.
+test_names_with_control_characters_are_quoted_in_messages() {
+	local name=$'red\033[31m\nline.secret' shown='"red\033[31m\nline.secret"' oid
+	index_takes "${name}"
+	[[ ${#REFUSED[@]} -eq 0 ]] || skip "git takes no index entry named $(printf '%q' "${name}")"
+
+	new_repo dotenv-repo dotenv
+	run "${TOOL}/clean-filter.sh" "${name}" <<<'A=1'
+	assert_eq "${RC}" "0" "clean filter exit status"
+	assert_contains "${OUT}" "encrypting new file ${shown}"$'\n' "clean filter"
+	assert_not_contains "${OUT}" $'\033' "clean filter"
+
+	run "${TOOL}/smudge-filter.sh" dotenv "${name}" <<<'A=not encrypted'
+	assert_ne "${RC}" "0" "smudge filter exit status"
+	assert_contains "${OUT}" "cannot decrypt ${shown} (" "smudge filter"
+	assert_not_contains "${OUT}" $'\033' "smudge filter"
+
+	# A conflict in the dotenv format: the message names the file, the
+	# backup git mergetool leaves, and the commands to paste.
+	printf 'A=1\n' >../base
+	printf 'A=2\n' >../ours
+	printf 'A=3\n' >../theirs
+	run "${TOOL}/merge-driver.sh" ../base ../ours ../theirs 7 "${name}"
+	assert_eq "${RC}" "1" "merge driver exit status"
+	assert_contains "${OUT}" "CONFLICT in ${shown}: both sides" "merge driver"
+	assert_contains "${OUT}" 'plaintext backup "red\033[31m\nline.secret.orig", which' "merge driver"
+	assert_contains "${OUT}" "git checkout --theirs -- \$'" "merge driver, the command to paste"
+	assert_contains "${OUT}" "/red\\033[31m\\nline.secret'   (or --ours)" "merge driver, the command to paste"
+	assert_not_contains "${OUT}" $'\033' "merge driver"
+	cd ..
+
+	new_repo repo
+	oid="$(printf 'A=1\n' | sops encrypt --input-type binary --output-type json --filename-override any.secret | git hash-object -w --stdin)"
+	git update-index --add --cacheinfo "100644,${oid},${name}"
+
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/preflight.sh"
+	assert_eq "${RC}" "1" "preflight.sh exit status"
+	assert_contains "${OUT}" "sops cannot decrypt ${shown} (" "preflight.sh"
+	assert_not_contains "${OUT}" $'\033' "preflight.sh"
+
+	# One more recipient: the keys change. Without the key, sops updatekeys
+	# fails, and what it said, which names the file, is shown too.
+	write_sops_yaml "${AGE_PUB_B}"
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh"
+	assert_eq "${RC}" "1" "rekey.sh exit status without the key"
+	assert_contains "${OUT}" "FAILED  ${shown}: sops updatekeys said:"$'\n' "rekey.sh without the key"
+	assert_contains "${OUT}" "red?[31m" "rekey.sh without the key: what sops said, with the ESC as ?"
+	assert_not_contains "${OUT}" $'\033' "rekey.sh without the key"
+	run "${TOOL}/rekey.sh"
+	assert_eq "${RC}" "0" "rekey.sh exit status"
+	assert_contains "${OUT}" "re-keyed  ${shown}"$'\n' "rekey.sh"
+	assert_not_contains "${OUT}" $'\033' "rekey.sh"
+
+	# Committed in plaintext: install.sh lists it.
+	oid="$(printf 'A=1\n' | git hash-object -w --stdin)"
+	git update-index --cacheinfo "100644,${oid},${name}"
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "3" "install.sh exit status"
+	assert_contains "${OUT}" $'\n'"   - ${shown}  (index)" "install.sh"
+	assert_not_contains "${OUT}" $'\033' "install.sh"
+}
+
 test_content_json_round_trips_byte_for_byte() {
 	new_repo repo
 	printf 'caf\351=latin1\n\377\376 not utf-8\n' >latin1.secret
