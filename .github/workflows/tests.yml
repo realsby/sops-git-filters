@@ -309,7 +309,9 @@ jobs:
           # with 2.26, the post-commit hook after cherry-pick and revert
           # with 2.25. A merge through the merge driver needs the ort
           # strategy: the default of merge, rebase and cherry-pick since
-          # 2.34, of stash pop since 2.37 (README, Requirements).
+          # 2.34, of stash pop since 2.37 (README, Requirements). prek runs
+          # `git diff --no-relative` from 0.5.4 on, an option of git 2.28:
+          # the hook tests that commit through it skip themselves too.
           ALLOW_SKIP: >-
             test_guard_names_attr_tree_when_plaintext_is_staged
             test_layout_sparse_checkout
@@ -326,3 +328,6 @@ jobs:
             test_layout_tool_path_that_needs_quoting_outside_the_repo
             test_layout_non_ascii_tool_path_inside_the_repo
             test_layout_non_ascii_tool_path_outside_the_repo
+            test_precommit_stash_keeps_unstaged_edits_of_a_secret
+            test_precommit_guard_blocks_plaintext_in_a_clone_without_filters
+            test_precommit_guard_from_the_manifest_of_a_hook_repository

@@ -13,6 +13,15 @@ hook_runner() {
 	fi
 }
 
+# needs_git_of <hook runner> : skip the rest of the test where that hook
+# framework cannot run with the git at hand. prek runs `git diff
+# --no-relative` from 0.5.4 on, and git has that option from 2.28 on.
+needs_git_of() {
+	case "${1##*/}" in
+	prek*) git_at_least 2.28 || skip "prek runs git diff --no-relative, which needs git 2.28 or later" ;;
+	esac
+}
+
 precommit_repo() {
 	new_repo repo
 	cat >.pre-commit-config.yaml <<'YAML'
@@ -42,6 +51,7 @@ test_precommit_stash_keeps_unstaged_edits_of_a_secret() {
 	local runner
 	runner="$(hook_runner)"
 	[[ -n "${runner}" ]] || skip "pre-commit / prek not on PATH"
+	needs_git_of "${runner}"
 	precommit_repo "${runner}"
 
 	printf 'A=staged\nB=2\n' >.env
@@ -63,6 +73,7 @@ test_precommit_guard_blocks_plaintext_in_a_clone_without_filters() {
 	local runner
 	runner="$(hook_runner)"
 	[[ -n "${runner}" ]] || skip "pre-commit / prek not on PATH"
+	needs_git_of "${runner}"
 	precommit_repo "${runner}"
 	cd ..
 
@@ -113,6 +124,7 @@ test_precommit_guard_from_the_manifest_of_a_hook_repository() {
 	local runner rev url
 	runner="$(hook_runner)"
 	[[ -n "${runner}" ]] || skip "pre-commit / prek not on PATH"
+	needs_git_of "${runner}"
 	rev="$(hook_repository hooks)"
 	case "${OSTYPE:-}" in
 	msys* | cygwin*) url="file:///$(cygpath -m "${PWD}/hooks")" ;;
