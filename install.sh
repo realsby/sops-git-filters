@@ -91,22 +91,26 @@
 # ║       too old, bad .sops-filter.conf, filter.sops.process set    ║
 # ║       outside .git/config). The repository is as it was, except  ║
 # ║       that one set up before gets filter.sops.required=true      ║
-# ║       back, which keeps git fail-closed. One exit 1 comes later: ║
+# ║       back, which keeps git fail-closed. Two exits 1 come later: ║
 # ║       when another git config file overrides the filter          ║
-# ║       settings. Then .git/config holds them already, and         ║
+# ║       settings, and when git cannot list the tracked files.      ║
+# ║       Then .git/config holds them already, and                   ║
 # ║       .git/sops-git-filters/ the scripts, but no hooks were      ║
 # ║       installed and no file was decrypted.                       ║
 # ║    3  filters and hooks are in place, but files need attention:  ║
 # ║       tracked in plaintext, still stored in the other storage    ║
 # ║       format, not decrypted because sops could not (keys or      ║
-# ║       credentials missing) or because the working copy is        ║
-# ║       reached through a symlink or a hard link, or holding NUL   ║
-# ║       bytes. See the lists printed at the end.                   ║
+# ║       credentials missing), because the working copy is reached  ║
+# ║       through a symlink or a hard link or its mode could not be  ║
+# ║       changed, or holding NUL bytes; or harden-permissions.sh    ║
+# ║       failed, so the file modes may not be tightened. See the    ║
+# ║       lists printed at the end.                                  ║
 # ║                                                                  ║
 # ║  Requires:                                                       ║
 # ║    - sops >= 3.12.1 on PATH                                      ║
 # ║    - .sops.yaml in the target repo root (creation rules / keys)  ║
-# ║    - .gitattributes with `filter=sops diff=sops` on target files ║
+# ║    - .gitattributes lines such as                                ║
+# ║      `.env filter=sops diff=sops merge=sops -text`               ║
 # ╚══════════════════════════════════════════════════════════════════╝
 
 set -euo pipefail
@@ -425,6 +429,20 @@ fi
 # plaintext, before the filter existed or from a clone without it.
 # Decrypting cannot work on those; they are collected and reported at
 # the end instead.
+#
+# The loop reads the list through a process substitution, whose exit
+# status is lost. A list git could not give (an index it cannot read)
+# looked like "no tracked files carry filter=sops yet": exit status 0,
+# and every secret stayed as it was, ciphertext or mode 0644. So ask once
+# here, where the status counts, as preflight.sh does.
+if ! sgf_ls_managed "${TARGET_ROOT}" >/dev/null; then
+	echo "Error: cannot list the tracked files and their attributes (git's message is above)." >&2
+	echo "The settings in .git/config and the scripts under ${INSTALL_DIR} are in place," >&2
+	echo "but nothing else was done: no file was checked or decrypted, no file mode was" >&2
+	echo "tightened and no hooks were installed. Fix what git reports and re-run this script." >&2
+	exit 1
+fi
+MODE_NOT_SET=""
 FOUND_ANY=0
 PLAINTEXT_IN_GIT=""
 OTHER_FORMAT_IN_GIT=""
@@ -538,6 +556,16 @@ while IFS= read -r -d '' record; do
 			HOLDS_NUL_BYTES="${HOLDS_NUL_BYTES}   - ${path}"$'\n'
 			continue
 		fi
+		# The write keeps the mode of the working copy: the umask's mode
+		# of the checkout, 0644 on a default workstation, readable by
+		# everyone until the hardening below. Group and others lose their
+		# bits first (0600, or 0700 for a file tracked as executable);
+		# the hardening then sets the final mode (SOPS_FILE_MODE). A file
+		# whose mode cannot be changed (one you do not own) is not written.
+		if ! chmod go-rwx "${f}" 2>/dev/null; then
+			MODE_NOT_SET="${MODE_NOT_SET}   - ${path}"$'\n'
+			continue
+		fi
 		printf '%s' "${SGF_CONTENT}" >"${f}"
 		# The write above bypassed git, so the index's cached stat still
 		# describes the ciphertext checkout, and git flags size deltas
@@ -561,18 +589,22 @@ done < <(sgf_ls_managed "${TARGET_ROOT}")
 
 if [[ "${FOUND_ANY}" -eq 0 ]]; then
 	echo "Note: no tracked files carry 'filter=sops' in .gitattributes yet." >&2
-	echo "Add lines like:  .env filter=sops diff=sops -text" >&2
+	echo "Add lines like:  .env filter=sops diff=sops merge=sops -text" >&2
 fi
 
 # ── Tighten permissions on the decrypted files ────
 # Git only round-trips the executable bit, so every smudge (including
 # the pass above) writes secrets with the caller's umask: 0644 on a
 # default workstation. Fix them now; the hooks below fix them later.
+# A failure counts for exit status 3: the files may still be readable by
+# group and others, and a setup script must notice.
+HARDENED=1
 if [[ -x "${HARDEN_SCRIPT}" ]]; then
-	"${HARDEN_SCRIPT}" --root "${TARGET_ROOT}" || true
+	"${HARDEN_SCRIPT}" --root "${TARGET_ROOT}" || HARDENED=0
 else
 	echo "⚠  ${HARDEN_SCRIPT} missing or not executable — SOPS-managed files" >&2
 	echo "   keep their umask permissions (usually 0644). Run install.sh again." >&2
+	HARDENED=0
 fi
 
 # ── Permission hooks ────
@@ -1011,6 +1043,44 @@ if [[ -n "${HOLDS_NUL_BYTES}" ]]; then
 		echo ""
 		echo " Store such a secret in a text form (base64, PEM, UTF-8), or take"
 		echo " filter=sops off its path and encrypt it with sops by hand."
+		echo "========================================================"
+	} >&2
+	ATTENTION=1
+fi
+
+# Decrypted fine, but the plaintext would have been readable by others.
+if [[ -n "${MODE_NOT_SET}" ]]; then
+	{
+		echo ""
+		echo "========================================================"
+		echo " NOT DECRYPTED: MODE NOT SET"
+		echo "========================================================"
+		echo ""
+		echo " The working copy of these files holds the ciphertext git holds,"
+		echo " but chmod could not take the bits of group and others off it"
+		echo " (a file you do not own, say), so the plaintext was not written"
+		echo " into it:"
+		echo ""
+		printf '%s' "${MODE_NOT_SET}"
+		echo ""
+		echo " Put a copy of your own in its place (cp, then mv over it) and"
+		echo " re-run this script."
+		echo "========================================================"
+	} >&2
+	ATTENTION=1
+fi
+
+# The modes of the decrypted files were not tightened.
+if [[ "${HARDENED}" -eq 0 ]]; then
+	{
+		echo ""
+		echo "========================================================"
+		echo " HARDENING OF FILE MODES FAILED"
+		echo "========================================================"
+		echo ""
+		echo " harden-permissions.sh failed or is missing (its message, or the"
+		echo " one about it, is above). SOPS-managed files may still be readable"
+		echo " by group and others. Fix what it reports and re-run this script."
 		echo "========================================================"
 	} >&2
 	ATTENTION=1

@@ -308,6 +308,114 @@ test_install_exits_3_when_it_cannot_decrypt() {
 	assert_eq "$(cat .env)" "A=1" "working copy"
 }
 
+# An index git cannot read: install.sh said "no tracked files carry
+# filter=sops yet" and exited 0, and harden-permissions.sh "0 SOPS-managed
+# file(s) set to 600"; the secrets stayed ciphertext or 0644. A stand-in
+# git fails to list the managed files, as git does with such an index.
+test_install_fails_when_git_cannot_list_the_files() {
+	new_repo origin
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	cd ..
+
+	fresh_clone origin clone
+	stub ../fakebin git <<'STUB'
+case " $* " in
+*" ls-files "*":(attr:filter=sops)"*)
+	echo "fatal: simulated ls-files failure" >&2
+	exit 128
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
+	assert_eq "${RC}" "1" "install.sh exit status"
+	assert_contains "${OUT}" "simulated ls-files failure" "git's message"
+	assert_contains "${OUT}" "Error: cannot list the tracked files and their attributes" "install.sh message"
+	assert_not_contains "${OUT}" "no tracked files carry" "install.sh message"
+	assert_contains "$(cat .env)" "ENC[AES256_GCM,data:" "working copy"
+
+	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/harden-permissions.sh"
+	assert_eq "${RC}" "1" "harden-permissions.sh exit status"
+	assert_contains "${OUT}" "Error: cannot list the tracked files and their attributes" "harden-permissions.sh message"
+	assert_not_contains "${OUT}" "SOPS-managed file(s)" "harden-permissions.sh message"
+
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "0" "install.sh exit status with a git that works"
+	assert_eq "$(cat .env)" "A=1" "working copy"
+}
+
+# A fresh clone writes the ciphertext with the umask's mode (0644), and
+# the decryption pass of install.sh writes the plaintext into that file.
+# The file was readable by everyone until harden-permissions.sh ran, and
+# a hardening that failed went unnoticed (exit status 0). Here it fails:
+# the mode must already be closed, and the exit status is 3. (Where the
+# file system keeps no modes, assert_mode checks nothing; the rest runs.)
+test_install_closes_the_mode_before_it_writes_the_plaintext() {
+	new_repo origin
+	printf 'A=1\n' >.env
+	printf 'B=2\n' >run.secret
+	chmod +x run.secret
+	git add .env run.secret
+	git commit -q -m "two secrets"
+	cd ..
+
+	umask 022
+	fresh_clone origin clone
+	assert_mode .env "644" "test fixture: mode of the checkout"
+	printf '#!/usr/bin/env bash\necho "harden-permissions.sh: simulated failure" >&2\nexit 1\n' >"${TOOL}/harden-permissions.sh"
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "3" "install.sh exit status"
+	assert_contains "${OUT}" "simulated failure" "harden-permissions.sh ran"
+	assert_contains "${OUT}" "HARDENING OF FILE MODES FAILED" "install.sh report"
+	assert_eq "$(cat .env run.secret)" "$(printf 'A=1\nB=2')" "working copies"
+	assert_mode .env "600" "mode of .env"
+	assert_mode run.secret "700" "mode of the executable secret"
+	assert_eq "$(git status --porcelain -- .env run.secret)" "" "git status"
+}
+
+# chmod fails (a file you do not own): the plaintext is not written into
+# a file that others may read. A stand-in chmod refuses the change.
+test_install_does_not_decrypt_into_a_file_it_cannot_close() {
+	new_repo origin
+	printf 'A=1\n' >.env
+	printf 'B=2\n' >b.secret
+	git add .env b.secret
+	git commit -q -m "two secrets"
+	cd ..
+
+	fresh_clone origin clone
+	stub ../bin chmod <<'STUB'
+if [[ "$1" == "go-rwx" && "$2" == */.env ]]; then
+	echo "chmod: simulated failure" >&2
+	exit 1
+fi
+exec "${REAL}" "$@"
+STUB
+	run env PATH="${PWD}/../bin:${PATH}" "${TOOL}/install.sh"
+	assert_eq "${RC}" "3" "install.sh exit status"
+	assert_contains "${OUT}" "NOT DECRYPTED: MODE NOT SET" "install.sh report"
+	assert_contains "${OUT}" "   - .env" "install.sh report"
+	assert_not_contains "${OUT}" "   - b.secret" "install.sh report"
+	assert_contains "$(cat .env)" "ENC[AES256_GCM,data:" "working copy of .env"
+	assert_eq "$(cat b.secret)" "B=2" "working copy of b.secret"
+	assert_eq "$(git status --porcelain -- .env)" "" "git status of .env"
+}
+
+# With no SOPS-managed file yet, install.sh suggests a line for
+# .gitattributes: the one the example recommends, merge=sops included,
+# or the first merge of a secret dies half-way.
+test_install_suggests_the_recommended_attributes_line() {
+	local line
+	new_repo repo
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "0" "install.sh exit status"
+	line="$(awk '$1 == ".env" { $1 = $1; print; exit }' "${SGF_TOOL_DIR}/examples/gitattributes")"
+	assert_eq "${line}" ".env filter=sops diff=sops merge=sops -text" "test fixture: the example line"
+	assert_contains "${OUT}" "Add lines like:  ${line}" "install.sh hint"
+}
+
 # dotenv, several files: while one is decrypted git re-checks the others,
 # which still hold ciphertext. That must not fail.
 test_install_decrypts_several_dotenv_files() {

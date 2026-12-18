@@ -19,7 +19,7 @@
 # ║                                                                  ║
 # ║  Turn it on per path in .gitattributes:                          ║
 # ║                                                                  ║
-# ║    .env  filter=sops diff=sops merge=sops                        ║
+# ║    .env  filter=sops diff=sops merge=sops -text                  ║
 # ║                                                                  ║
 # ║  install.sh registers the driver (merge.sops.driver).            ║
 # ║                                                                  ║
