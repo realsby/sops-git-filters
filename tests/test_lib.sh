@@ -238,10 +238,69 @@ test_lib_dotenv_document() {
 	is_not sgf_is_sops_doc dotenv "A=${ENC}"$'\nsops_mac=hunter2\nsops_version=3.13.3\n'
 	is sgf_is_sops_doc dotenv "${doc}sops_API_TOKEN=${ENC}"$'\n'    # encrypted, so nothing leaks
 	# what sops writes for AWS KMS, an encryption context and key groups
-	is sgf_is_sops_doc dotenv "${doc}"$'sops_kms__list_0__map_arn=arn:aws:kms:eu-central-1:111111111111:key/0000\nsops_kms__list_0__map_aws_profile=\nsops_kms__list_0__map_created_at=2026-01-01T00:00:00Z\nsops_kms__list_0__map_enc=AQICAH==\nsops_kms__list_0__map_role=arn:aws:iam::111111111111:role/r\nsops_kms__list_12__map_context__map_Env=prod\nsops_lastmodified=2026-01-01T00:00:00Z\nsops_unencrypted_suffix=_unencrypted\nsops_shamir_threshold=2\nsops_mac_only_encrypted=true\nsops_encrypted_regex=^(A|B)$\nsops_key_groups__list_1__map_age__list_0__map_recipient=age1qqqq\nsops_key_groups__list_1__map_kms__list_0__map_context__map_Team=core\nsops_pgp__list_0__map_fp=ABCDEF\nsops_hc_vault__list_0__map_engine_path=transit\n'
+	is sgf_is_sops_doc dotenv "${doc}"$'sops_kms__list_0__map_arn=arn:aws:kms:eu-central-1:111111111111:key/0000\nsops_kms__list_0__map_aws_profile=\nsops_kms__list_0__map_created_at=2026-01-01T00:00:00Z\nsops_kms__list_0__map_enc=AQICAH==\nsops_kms__list_0__map_role=arn:aws:iam::111111111111:role/r\nsops_kms__list_12__map_context__map_Env=prod\nsops_lastmodified=2026-01-01T00:00:00Z\nsops_unencrypted_suffix=_unencrypted\nsops_shamir_threshold=2\nsops_mac_only_encrypted=true\nsops_encrypted_regex=^(A|B)$\nsops_pgp__list_0__map_fp=ABCDEF\nsops_hc_vault__list_0__map_engine_path=transit\n'
+	is sgf_is_sops_doc dotenv "A=${ENC}"$'\n'"sops_mac=${ENC}"$'\nsops_version=3.13.3\nsops_shamir_threshold=2\nsops_key_groups__list_0__map_age__list_0__map_enc=x\nsops_key_groups__list_1__map_age__list_0__map_recipient=age1qqqq\nsops_key_groups__list_1__map_kms__list_0__map_context__map_Team=core\n'
 	is_not sgf_is_sops_doc dotenv $'A=\nB=\n'
 	is_not sgf_is_sops_doc dotenv ''
 	is_not sgf_is_sops_doc json "${doc}"
+}
+
+# sops writes the keys of one key group in the lists of "sops" (age, kms,
+# ...) and those of several in key_groups, never both. Given both, it
+# reads the lists only: a key named in key_groups alone is hidden from
+# sops and from a re-key, yet can unwrap the data key. Refused, in every
+# kind of key and in either order. The shapes of 3.12.1 and 3.13.3 pass:
+# one group (with shamir_threshold too), several groups; and so does
+# that of 3.9.1, a null for every list next to key_groups.
+test_lib_refuses_keys_in_key_groups_and_outside_it() {
+	load_lib
+	local a='{"recipient": "age1aaaa", "enc": "x"}' b='{"recipient": "age1bbbb", "enc": "y"}'
+	local end='"lastmodified": "2026-01-01T00:00:00Z", "mac": "'"${ENC}"'", "version": "3.13.3"'
+	local groups='"key_groups": [{"age": ['"${a}"'], "hc_vault": []}, {"age": ['"${b}"'], "hc_vault": null}]'
+	local type
+
+	is sgf_is_sops_doc json "$(sops_doc '"age": ['"${a}"', '"${b}"'], '"${end}")"
+	is sgf_is_sops_doc json "$(sops_doc '"age": ['"${a}"'], '"${end}"', "shamir_threshold": 1')"
+	is sgf_is_sops_doc json "$(sops_doc "${groups}"', '"${end}"', "shamir_threshold": 2')"
+	is sgf_is_sops_doc json "$(sops_doc "${groups}"', '"${end}")"
+	is sgf_is_sops_doc json "$(sops_doc '"shamir_threshold": 2, '"${groups}"', "kms": null, "gcp_kms": null, "azure_kv": null, "hc_vault": null, "age": null, "lastmodified": "t", "mac": "'"${ENC}"'", "pgp": null, "version": "3.9.1"')"
+	is sgf_is_sops_doc json "$(sops_doc '"age": [], '"${groups}"', "kms": [], '"${end}")"
+
+	is_not sgf_is_sops_doc json "$(sops_doc '"age": ['"${a}"'], "key_groups": [{"age": ['"${b}"']}], '"${end}")"
+	is_not sgf_is_sops_doc json "$(sops_doc '"age": ['"${a}"'], '"${groups}"', '"${end}"', "shamir_threshold": 2')"
+	is_not sgf_is_sops_doc json "$(sops_doc "${groups}"', "age": ['"${a}"'], '"${end}")"
+	assert_eq "$(sops_doc '"age": ['"${a}"'], "key_groups": [{"age": ['"${b}"']}], '"${end}" | sgf_doc_problem json)" \
+		'keys both in "key_groups" and outside it' "the reason (json)"
+
+	local doc="A=${ENC}"$'\n' meta=$'sops_lastmodified=2026-01-01T00:00:00Z\nsops_mac='"${ENC}"$'\nsops_unencrypted_suffix=_unencrypted\nsops_version=3.13.3\n'
+	local flat_a=$'sops_age__list_0__map_enc=x\nsops_age__list_0__map_recipient=age1aaaa\n'
+	local flat_b=$'sops_age__list_1__map_enc=y\nsops_age__list_1__map_recipient=age1bbbb\n'
+	local group_a=$'sops_key_groups__list_0__map_age__list_0__map_enc=x\nsops_key_groups__list_0__map_age__list_0__map_recipient=age1aaaa\n'
+	local group_b=$'sops_key_groups__list_1__map_age__list_0__map_enc=y\nsops_key_groups__list_1__map_age__list_0__map_recipient=age1bbbb\n'
+
+	is sgf_is_sops_doc dotenv "${doc}${flat_a}${flat_b}${meta}"
+	is sgf_is_sops_doc dotenv "${doc}${flat_a}${meta}"$'sops_shamir_threshold=1\n'
+	is sgf_is_sops_doc dotenv "${doc}${group_a}${group_b}${meta}"$'sops_shamir_threshold=2\n'
+	is sgf_is_sops_doc dotenv "${doc}${group_a}${group_b}${meta}"
+
+	is_not sgf_is_sops_doc dotenv "${doc}${flat_a}${group_b}${meta}"
+	is_not sgf_is_sops_doc dotenv "${doc}${flat_a}${group_a}${group_b}${meta}"$'sops_shamir_threshold=2\n'
+	is_not sgf_is_sops_doc dotenv "${doc}${group_a}${group_b}${meta}${flat_a}"
+	assert_eq "$(printf '%s' "${doc}${flat_a}${group_b}${meta}" | sgf_doc_problem dotenv)" \
+		"line 4: keys both in key_groups and outside it" "the reason (dotenv)"
+
+	# Every kind of key, on either side. Each half alone passes.
+	for type in age pgp kms gcp_kms hckms azure_kv hc_vault; do
+		is sgf_is_sops_doc json "$(sops_doc '"'"${type}"'": [{"enc": "x"}], '"${end}")"
+		is sgf_is_sops_doc json "$(sops_doc '"key_groups": [{"'"${type}"'": [{"enc": "x"}]}], '"${end}")"
+		is_not sgf_is_sops_doc json "$(sops_doc '"'"${type}"'": [{"enc": "x"}], "key_groups": [{"age": ['"${b}"']}], '"${end}")"
+		is_not sgf_is_sops_doc json "$(sops_doc '"age": ['"${a}"'], "key_groups": [{"'"${type}"'": [{"enc": "x"}]}], '"${end}")"
+
+		is sgf_is_sops_doc dotenv "${doc}sops_${type}__list_0__map_enc=x"$'\n'"${meta}"
+		is sgf_is_sops_doc dotenv "${doc}sops_key_groups__list_0__map_${type}__list_0__map_enc=x"$'\n'"${meta}"
+		is_not sgf_is_sops_doc dotenv "${doc}sops_${type}__list_0__map_enc=x"$'\n'"${group_b}${meta}"
+		is_not sgf_is_sops_doc dotenv "${doc}${flat_a}sops_key_groups__list_0__map_${type}__list_0__map_enc=x"$'\n'"${meta}"
+	done
 }
 
 test_lib_dotenv_input() {

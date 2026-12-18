@@ -384,6 +384,14 @@ function is_token(s,    f) {
 # hold free text by design: an encrypted_regex, or "context" of a kms
 # entry (the AWS encryption context, a map of names the user chose).
 #
+# One more rule: sops writes the keys of one key group in the lists of
+# the "sops" object (age, kms, ...) and those of several key groups in
+# key_groups, never both. Given both, it reads the lists only, so a key
+# named in key_groups alone is hidden from sops and from rekey.sh, yet
+# can still unwrap the data key. Such a document is refused. A list
+# with no entry (null or [], which 3.5 to 3.9 wrote for every type of
+# key) names no key and does not count.
+#
 # A sops release that adds a metadata name needs that name added here.
 # Until then its documents are refused (never let through), and
 # sgf_doc_problem names the key.
@@ -556,6 +564,9 @@ function on_open(c,    kind, st, k) {
 	if (st != "v0" && st != "v") { fail("it is not valid JSON"); return }
 	if (c == "{" && kind == "list") {
 		group = K[depth - 1] == "group" ? ngroups : 1
+		# Keys in key_groups and outside it: see SGF_AWK_META.
+		if (K[depth - 1] == "group") grouped = 1; else flat = 1
+		if (grouped && flat) { fail("keys both in \"key_groups\" and outside it"); return }
 		split("", F)
 		push("entry", "k0", Type[depth])
 	} else if (c == "{" && kind == "groups") { ngroups++; push("group", "k0", "") }
@@ -722,6 +733,12 @@ function fail(msg) { if (!bad) { bad = 1; why = "line " NR ": " msg } }
 			else fail("sops_mac is not an encrypted value")
 		}
 		if (key == "sops_version" && val != "") ver = 1
+		# A line of a key entry. Keys in key_groups and outside it: see
+		# SGF_AWK_META.
+		if (index(key, "__list_")) {
+			if (substr(key, 1, 17) == "sops_key_groups__") grouped = 1; else flat = 1
+			if (grouped && flat) fail("keys both in key_groups and outside it")
+		}
 		next
 	}
 	if (val != "" && !is_token(val)) {
