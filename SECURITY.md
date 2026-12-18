@@ -12,7 +12,7 @@ Please include:
 - what happens, and what you expected instead;
 - the steps to reproduce it, in a throwaway repository with a throwaway key if you can. Do not send real secrets or real keys.
 
-This tool has one maintainer. You get an answer as soon as the report is read; a fix is released as a new tag, with a security advisory on this repository that names the affected and the fixed versions.
+This tool has one maintainer. You get a first answer within 7 days. Within 90 days of your report, either a fix is released as a new tag, with a security advisory on this repository that names the affected and the fixed versions, or you get the reason why the report needs no fix.
 
 ## What counts
 
