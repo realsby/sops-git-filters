@@ -150,6 +150,12 @@ write_sops_yaml() {
 # directory: gpg-agent makes its sockets in the home, and the path of a
 # socket has room for 104 bytes on macOS, fewer than the test's
 # directory has there ("File name too long").
+#
+# Git Bash on Windows: the gpg of Git for Windows is an MSYS program, and
+# sops and git are not. MSYS hands GNUPGHOME to them in Windows form
+# (C:/Users/...), sops passes it on to gpg, and gpg takes it for a path
+# relative to the current directory. MSYS2_ENV_CONV_EXCL keeps it as it
+# is; elsewhere the variable means nothing.
 PGP_ROOT=""
 pgp_setup() {
 	local tool
@@ -158,6 +164,7 @@ pgp_setup() {
 	done
 	PGP_ROOT="$(mktemp -d /tmp/sgf-gpg.XXXXXX)"
 	trap pgp_cleanup EXIT
+	export MSYS2_ENV_CONV_EXCL=GNUPGHOME
 	GNUPGHOME="$(pgp_home main)"
 	export GNUPGHOME
 	PGP_FP_A="$(pgp_new_key a)"
@@ -183,7 +190,9 @@ pgp_cleanup() {
 pgp_home() {
 	local home="${PGP_ROOT}/$1" fp
 	shift
-	mkdir -m 700 "${home}"
+	# Not mkdir -m: where the file system keeps no Unix modes (Windows) it
+	# fails to set them.
+	(umask 077 && mkdir "${home}")
 	if [[ -n "${GNUPGHOME:-}" ]]; then
 		gpg --batch --export | GNUPGHOME="${home}" gpg --batch --quiet --import
 		for fp in "$@"; do
