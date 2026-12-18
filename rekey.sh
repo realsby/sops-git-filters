@@ -25,6 +25,13 @@
 # ║  Needs decryption access (sops must read the data key with one   ║
 # ║  of the current recipients).                                     ║
 # ║                                                                  ║
+# ║  Key services: a stored blob is handed to sops only when the     ║
+# ║  list of this clone (the git setting sops-git-filters.allow,     ║
+# ║  lib.sh) allows every key service it names. The new keys come    ║
+# ║  from .sops.yaml and are known only from the result: one that    ║
+# ║  names a key service outside the list is not staged. ADDING a    ║
+# ║  key service to .sops.yaml: add it to the list first.            ║
+# ║                                                                  ║
 # ║  REMOVING a recipient: updatekeys keeps the data key, and        ║
 # ║  history keeps the old blobs. Whoever was removed could read     ║
 # ║  everything until now. Rotate the secret VALUES; after editing   ║
@@ -102,6 +109,9 @@ if [[ ! -f .sops.yaml ]]; then
 	exit 1
 fi
 STORE_FORMAT="$(sgf_store_format "${PROJECT_ROOT}")" || exit 1
+# The key services this clone allows (lib.sh), read once before sops is
+# started for anything.
+sgf_allow_load
 
 # ── A private place for the ciphertext copies ────
 # Under .git, with .sops.yaml copied next to them: sops matches a
@@ -123,7 +133,7 @@ failed=0
 # writes is checked by hand: a file counts as re-keyed only when git
 # really took the new version.
 rekey_entry() {
-	local mode="$1" oid="$2" stage="$3" path="$4" copy new_oid output
+	local mode="$1" oid="$2" stage="$3" path="$4" copy new_oid output refused
 	case "${mode}:${stage}" in
 	120000:* | 160000:*) ;; # symlink or submodule: never filtered
 	*:0)
@@ -135,9 +145,23 @@ rekey_entry() {
 		elif ! sgf_blob_is_sops_doc "${STORE_FORMAT}" "${oid}"; then
 			echo "FAILED  ${path}: the stored version is not a SOPS document in the ${STORE_FORMAT} format (run install.sh for details)" >&2
 			failed=$((failed + 1))
+		elif ! refused="$(git cat-file blob "${oid}" | sgf_services_refused "${STORE_FORMAT}")"; then
+			# sops updatekeys asks the key service the stored version names
+			# for the data key: only one this clone allows.
+			echo "FAILED  ${path}: the stored version names a key service that this clone does not allow:" >&2
+			sgf_refusal "          " "${refused}" >&2
+			failed=$((failed + 1))
 		elif ! output="$(sops --config "${WORK}/.sops.yaml" updatekeys --yes --input-type "${STORE_FORMAT}" "${copy}" 2>&1)"; then
 			echo "FAILED  ${path}: sops updatekeys said:" >&2
 			printf '%s\n' "${output}" | sed 's/^/          /' >&2
+			# sops 3.13.0 and newer got the Vault addresses of the list from
+			# sgf_allow_load and refuses any other by itself.
+			case "${output}" in
+			*"Allowlist does not allow"*)
+				echo "          .sops.yaml names a Vault that this clone does not allow. To allow it (README, \"Allowed key services\"):" >&2
+				echo "            git config --local --add ${SGF_ALLOW_KEY} 'hc_vault <address>'" >&2
+				;;
+			esac
 			failed=$((failed + 1))
 		elif ! new_oid="$(git hash-object --no-filters -- "${copy}")"; then
 			echo "FAILED  ${path}: could not read what sops updatekeys wrote (see the message above)" >&2
@@ -146,6 +170,21 @@ rekey_entry() {
 			unchanged=$((unchanged + 1))
 		elif ! sgf_is_sops_doc "${STORE_FORMAT}" "$(cat "${copy}")"; then
 			echo "FAILED  ${path}: sops updatekeys returned something that is not a SOPS document" >&2
+			failed=$((failed + 1))
+		elif ! refused="$(sgf_services_refused "${STORE_FORMAT}" <"${copy}")"; then
+			# The new keys come from .sops.yaml, which no script here can
+			# read the way sops does: they are known only from the result.
+			# One that this clone would not decrypt is not staged.
+			echo "FAILED  ${path}: .sops.yaml gives it a key service that this clone does not allow:" >&2
+			sgf_refused_list "              " "${refused}" >&2
+			echo "          sops has already asked it to encrypt the data key: .sops.yaml cannot be checked" >&2
+			echo "          beforehand. Nothing was staged for this file. If that is a key service of this" >&2
+			echo "          repository, allow it in this clone and run rekey.sh again:" >&2
+			sgf_allow_commands "              " "${refused}" >&2
+			case $'\n'"${refused}" in
+			*$'\n'"hc_vault "*) echo "          sops sent your Vault token to that address: if it is not yours, revoke the token." >&2 ;;
+			esac
+			echo "          README, \"Allowed key services\"." >&2
 			failed=$((failed + 1))
 		elif [[ "${DRY_RUN}" -eq 1 ]]; then
 			echo "would re-key  ${path}"

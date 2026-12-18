@@ -24,6 +24,15 @@
 # ║  kinds of key THIS file names, and what state git is in now      ║
 # ║  (it removed the working copy before it called the filter).      ║
 # ║                                                                  ║
+# ║  sops is started only for the key services this clone allows.    ║
+# ║  A blob names the key service sops would ask (a KMS key, a Vault ║
+# ║  address), and git runs this filter on any blob, also one of a   ║
+# ║  branch that was only fetched (git diff, git log -p). So the     ║
+# ║  key services are read first and compared with the git setting   ║
+# ║  sops-git-filters.allow (lib.sh). A blob that names another one, ║
+# ║  or whose keys cannot be read, fails here, and sops never sees   ║
+# ║  it. age and PGP keys always pass.                               ║
+# ║                                                                  ║
 # ║  The storage format comes from install.sh, as the first          ║
 # ║  argument in filter.sops.smudge. It is NOT read from             ║
 # ║  .sops-filter.conf here: git checks files out in the order of    ║
@@ -88,18 +97,47 @@ if [[ "${SGF_NUL_COUNT}" != "0" ]]; then
 	exit 1
 fi
 
-status=0
-printf '%s' "${BLOB}" | sops decrypt "${DECRYPT_ARGS[@]}" \
-	--filename-override "${FILENAME}" || status=$?
+# ── Only the key services this clone allows ────
+# The blob names the key service sops would ask, and git runs this filter
+# on any blob: one of a branch that was only fetched is enough (git diff,
+# git log -p). So the key services are read first, and sops is started
+# only when the list of this clone allows each of them (lib.sh, "The key
+# services a clone may contact").
+sgf_allow_load
+refused_status=0
+REFUSED="$(printf '%s' "${BLOB}" | sgf_services_refused "${STORE_FORMAT}")" || refused_status=$?
+if [[ "${refused_status}" -eq 1 ]]; then
+	{
+		echo "sops smudge filter: ${FILENAME} names a key service that this clone does not allow:"
+		sgf_refusal "  " "${REFUSED}"
+		echo "  If git was checking this file out (pull, checkout, merge, rebase), it removed the"
+		echo "  working copy before it ran the filter, and it stops here: do NOT commit or stash now."
+		echo "  The way back: README, \"When sops cannot decrypt\"."
+	} >&2
+	exit 1
+fi
+
+# refused_status 2: not a SOPS document in this format. Its keys cannot
+# be read, so sops is not started on it; the lines below say what it is.
+status=1
+if [[ "${refused_status}" -eq 0 ]]; then
+	status=0
+	printf '%s' "${BLOB}" | sops decrypt "${DECRYPT_ARGS[@]}" \
+		--filename-override "${FILENAME}" || status=$?
+fi
 
 if [[ "${status}" -eq 0 ]]; then
 	sgf_warn_if_outdated "${SCRIPT_DIR}" "${PROJECT_ROOT}"
 	exit 0
 fi
 
-# ── sops could not decrypt: say what to do, then fail ────
+# ── No plaintext: say what to do, then fail ────
 {
-	echo "sops smudge filter: cannot decrypt ${FILENAME} (sops' message is above)."
+	if [[ "${refused_status}" -eq 0 ]]; then
+		echo "sops smudge filter: cannot decrypt ${FILENAME} (sops' message is above)."
+	else
+		echo "sops smudge filter: cannot decrypt ${FILENAME}: sops was not started."
+	fi
 	if sgf_is_sops_doc "${STORE_FORMAT}" "${BLOB}"; then
 		echo "  Are your keys or credentials available?"
 		# shellcheck disable=SC2046  # one word per key type
@@ -112,6 +150,12 @@ fi
 	else
 		echo "  The version git holds is not an encrypted SOPS document: it was committed"
 		echo "  without the filter. install.sh lists such files and says how to fix them."
+		if [[ "${refused_status}" -ne 0 ]]; then
+			# What the check found: a few words, never a value.
+			why="$(printf '%s' "${BLOB}" | sgf_doc_problem "${STORE_FORMAT}")"
+			echo "  Found: ${why:-it is not a SOPS document}. The key services such a file names cannot"
+			echo "  be read, so sops is not started on it (README, \"Allowed key services\")."
+		fi
 	fi
 	echo "  If git was checking this file out (pull, checkout, merge, rebase), it removed the"
 	echo "  working copy before it ran the filter, and it stops here: do NOT commit or stash now."

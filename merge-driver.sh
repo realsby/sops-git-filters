@@ -35,6 +35,11 @@
 # ║                   writes plaintext files next to the secret;     ║
 # ║                   README, "Merging secrets", says which.         ║
 # ║                                                                  ║
+# ║  A version is decrypted only when the list of this clone (the    ║
+# ║  git setting sops-git-filters.allow, lib.sh) allows every key    ║
+# ║  service it names: their version is a blob of the branch being   ║
+# ║  merged. Otherwise the driver stops before sops starts.          ║
+# ║                                                                  ║
 # ║  Plaintext on disk: the three decrypted versions exist for the   ║
 # ║  length of the merge in a private directory (mode 0700) under    ║
 # ║  .git/, removed on exit. `git merge-file` needs real files.      ║
@@ -86,6 +91,9 @@ case "${STORE_FORMAT}" in
 json) DECRYPT_ARGS=(--input-type json --output-type binary) ;;
 dotenv) DECRYPT_ARGS=(--input-type dotenv --output-type dotenv) ;;
 esac
+# The key services this clone allows (lib.sh), read once before sops is
+# started for anything.
+sgf_allow_load
 
 # ── A private place for the plaintext ────
 # Under .git: same disk as the working tree's own plaintext, never
@@ -126,7 +134,7 @@ printf '%s\n' "$$" >"${WORK}/pid"
 
 # decrypt_version <file with the stored blob> <file for the plaintext> <which>
 decrypt_version() {
-	local src="$1" dst="$2" which="$3" content
+	local src="$1" dst="$2" which="$3" content refused nuls
 	if [[ ! -s "${src}" ]]; then
 		# Empty: the file does not exist on this side.
 		: >"${dst}"
@@ -135,6 +143,22 @@ decrypt_version() {
 	content="$(cat "${src}" && printf x)"
 	content="${content%x}"
 	if sgf_is_sops_doc "${STORE_FORMAT}" "${content}"; then
+		# What was checked is the variable, and sops reads the file: they
+		# must hold the same bytes. A shell variable drops NUL bytes, so a
+		# file with any is not what was checked (and no SOPS document).
+		nuls="$(tr -cd '\000' <"${src}" | wc -c)" || nuls=""
+		[[ "${nuls//[!0-9]/}" == "0" ]] ||
+			fail "${which} version of ${PATHNAME} holds NUL bytes: it is not a SOPS document."
+		# Only with the key services this clone allows: their version is a
+		# blob of the branch being merged, and it names the service sops
+		# would ask.
+		if ! refused="$(printf '%s' "${content}" | sgf_services_refused "${STORE_FORMAT}")"; then
+			{
+				echo "sops merge driver: ${which} version of ${PATHNAME} names a key service that this clone does not allow:"
+				sgf_refusal "  " "${refused}"
+			} >&2
+			exit 129
+		fi
 		sops decrypt "${DECRYPT_ARGS[@]}" --filename-override "${PATHNAME}" "${src}" >"${dst}" ||
 			fail "cannot decrypt ${which} version of ${PATHNAME} (sops' message is above). Are your keys or cloud credentials available?"
 	elif sgf_is_sops_doc "${OTHER_FORMAT}" "${content}"; then
