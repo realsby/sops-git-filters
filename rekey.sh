@@ -19,11 +19,19 @@
 # ║       creation rule in .sops.yaml                                ║
 # ║    3. `git update-index` stages the re-keyed blob                ║
 # ║                                                                  ║
-# ║  The working tree is not touched. Review with                    ║
-# ║  `git diff --cached --stat`, then commit.                        ║
+# ║  It prints the keys each file gains and loses. The working tree  ║
+# ║  is not touched. Review the keys, then commit.                   ║
 # ║                                                                  ║
 # ║  Needs decryption access (sops must read the data key with one   ║
 # ║  of the current recipients).                                     ║
+# ║                                                                  ║
+# ║  --check needs no key: it runs `sops updatekeys` without --yes,  ║
+# ║  with stdin from /dev/null. sops compares the keys of the        ║
+# ║  document with those of its creation rule, prints the            ║
+# ║  difference and stops at its question, before it asks for the    ║
+# ║  data key. No key service is contacted, and nothing is staged.   ║
+# ║  sops matches the creation rules itself: this script never       ║
+# ║  parses .sops.yaml. Run it in CI next to the guard.              ║
 # ║                                                                  ║
 # ║  REMOVING a recipient: updatekeys keeps the data key, and        ║
 # ║  history keeps the old blobs. Whoever was removed could read     ║
@@ -31,15 +39,19 @@
 # ║  them the clean filter encrypts with a fresh data key anyway.    ║
 # ║                                                                  ║
 # ║  Usage:                                                          ║
-# ║    rekey.sh [--dry-run] [--] [<path>...]                         ║
+# ║    rekey.sh [--check | --dry-run] [--] [<path>...]               ║
 # ║                                                                  ║
+# ║    --check     tell which files name other keys than .sops.yaml, ║
+# ║                and which keys; needs no key, stages nothing      ║
 # ║    --dry-run   show which files would change, stage nothing      ║
 # ║    <path>      limit to these files (default: every tracked      ║
 # ║                file with filter=sops in the .gitattributes       ║
 # ║                files of the index)                               ║
 # ║                                                                  ║
 # ║  Exit status: 0 done (or nothing to do), 1 at least one file     ║
-# ║  could not be re-keyed.                                          ║
+# ║  could not be re-keyed. With --check: 0 every file names the     ║
+# ║  keys of .sops.yaml, 1 at least one does not or could not be     ║
+# ║  checked.                                                        ║
 # ╚══════════════════════════════════════════════════════════════════╝
 
 set -euo pipefail
@@ -55,16 +67,23 @@ fi
 # shellcheck source=lib.sh
 . "${SCRIPT_DIR}/lib.sh"
 
-DRY_RUN=0
+# MODE: rekey (the default), dry-run or check.
+MODE=rekey
 LIMIT=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-	--dry-run | -n)
-		DRY_RUN=1
+	--dry-run | -n | --check)
+		new_mode=dry-run
+		[[ "$1" != --check ]] || new_mode=check
+		if [[ "${MODE}" != rekey && "${MODE}" != "${new_mode}" ]]; then
+			echo "Error: --check and --dry-run do not go together." >&2
+			exit 1
+		fi
+		MODE="${new_mode}"
 		shift
 		;;
 	--help | -h)
-		echo "Usage: rekey.sh [--dry-run] [--] [<path>...]"
+		echo "Usage: rekey.sh [--check | --dry-run] [--] [<path>...]"
 		exit 0
 		;;
 	--)
@@ -116,7 +135,87 @@ cp .sops.yaml "${WORK}/.sops.yaml"
 
 rekeyed=0
 unchanged=0
+differ=0
 failed=0
+
+# ── The keys a file gains and loses ────
+# sops updatekeys prints, on stdout and before it asks for the data key:
+#
+#   The following changes will be made to the file's groups:
+#   Group 1
+#       <a key both name>
+#   +++ <a key .sops.yaml adds>
+#   --- <a key .sops.yaml takes away>
+#
+# with "+++ shamir_threshold: N" and "--- shamir_threshold: N" when the
+# number of key groups needed changes. The names are what sops prints
+# for a key: an age recipient, a PGP fingerprint, a KMS ARN, a key URL.
+CHANGES_HEADER="The following changes will be made to the file's groups:"
+
+# key_changes (output of sops updatekeys on stdin) : one indented line
+# per key added or removed. The key group is named only when there is
+# more than one. A name of more than 200 characters (a post-quantum age
+# recipient has about 2,000) is cut as the clean filter cuts it: its
+# first 24 and last 8 characters and its length. A control character in
+# a name, which a hand-made document can hold, is printed as "?".
+key_changes() {
+	awk '
+	function shown(name,    n) {
+		gsub(/[[:cntrl:]]/, "?", name)
+		n = length(name)
+		if (n > 200) name = substr(name, 1, 24) "..." substr(name, n - 7) " (" n " characters)"
+		return name
+	}
+	/^Group [0-9]+$/ { group = $2 + 0; if (group > 1) groups = 1; next }
+	/^\+\+\+ shamir_threshold: / { now = substr($0, 23); next }
+	/^--- shamir_threshold: / { was = substr($0, 23); next }
+	/^\+\+\+ / || /^--- / {
+		n++
+		what[n] = (substr($0, 1, 1) == "+") ? "added:  " : "removed:"
+		name[n] = shown(substr($0, 5))
+		in_group[n] = group
+	}
+	END {
+		for (i = 1; i <= n; i++) {
+			suffix = groups ? " (key group " in_group[i] ")" : ""
+			print "          " what[i] " " name[i] suffix
+		}
+		if (now == "") now = "none"
+		if (was == "") was = "none"
+		if (now != was) print "          shamir_threshold: " now " (was " was ")"
+	}'
+}
+
+# check_entry <object id> <path> <copy> : --check for one copy. sops
+# runs without --yes and reads /dev/null, so it stops at its question
+# when the keys differ. Exit status 0 of sops, with no list of changes
+# and the copy as it was: the keys are those of .sops.yaml. A list of
+# changes, or a copy that changed: they differ. Anything else: sops
+# could not check the file. --yes is never passed here.
+check_entry() {
+	local oid="$1" path="$2" copy="$3" output status=0 after
+	output="$(sops --config "${WORK}/.sops.yaml" updatekeys --input-type "${STORE_FORMAT}" "${copy}" </dev/null 2>&1)" || status=$?
+	after="$(git hash-object --no-filters -- "${copy}" 2>/dev/null)" || after=""
+	case "${output}" in
+	*"${CHANGES_HEADER}"*)
+		echo "differs  ${path}"
+		printf '%s\n' "${output}" | key_changes
+		differ=$((differ + 1))
+		;;
+	*)
+		if [[ "${status}" -eq 0 && "${after}" == "${oid}" ]]; then
+			unchanged=$((unchanged + 1))
+		elif [[ "${status}" -eq 0 && -n "${after}" ]]; then
+			echo "differs  ${path}: sops updatekeys changed the copy without asking"
+			differ=$((differ + 1))
+		else
+			echo "FAILED  ${path}: sops updatekeys could not check it, and said:" >&2
+			printf '%s\n' "${output}" | sed 's/^/          /' >&2
+			failed=$((failed + 1))
+		fi
+		;;
+	esac
+}
 
 # rekey_entry <mode> <object id> <stage> <path> : one SOPS-managed index
 # entry. It runs with errexit off (see below), so every command that
@@ -135,6 +234,8 @@ rekey_entry() {
 		elif ! sgf_blob_is_sops_doc "${STORE_FORMAT}" "${oid}"; then
 			echo "FAILED  ${path}: the stored version is not a SOPS document in the ${STORE_FORMAT} format (run install.sh for details)" >&2
 			failed=$((failed + 1))
+		elif [[ "${MODE}" == check ]]; then
+			check_entry "${oid}" "${path}" "${copy}"
 		elif ! output="$(sops --config "${WORK}/.sops.yaml" updatekeys --yes --input-type "${STORE_FORMAT}" "${copy}" 2>&1)"; then
 			echo "FAILED  ${path}: sops updatekeys said:" >&2
 			printf '%s\n' "${output}" | sed 's/^/          /' >&2
@@ -147,12 +248,14 @@ rekey_entry() {
 		elif ! sgf_is_sops_doc "${STORE_FORMAT}" "$(cat "${copy}")"; then
 			echo "FAILED  ${path}: sops updatekeys returned something that is not a SOPS document" >&2
 			failed=$((failed + 1))
-		elif [[ "${DRY_RUN}" -eq 1 ]]; then
+		elif [[ "${MODE}" == dry-run ]]; then
 			echo "would re-key  ${path}"
+			printf '%s\n' "${output}" | key_changes
 			rekeyed=$((rekeyed + 1))
 		elif git hash-object -w --no-filters -- "${copy}" >/dev/null &&
 			git update-index --cacheinfo "${mode}" "${new_oid}" "${path}"; then
 			echo "re-keyed  ${path}"
+			printf '%s\n' "${output}" | key_changes
 			rekeyed=$((rekeyed + 1))
 		else
 			echo "FAILED  ${path}: git could not stage the re-keyed version (see the message above); the index still holds the old one" >&2
@@ -224,12 +327,22 @@ for ((i = 0; i < ${#ENTRY_PATHS[@]}; i++)); do
 done
 
 echo
-if [[ "${DRY_RUN}" -eq 1 ]]; then
+case "${MODE}" in
+check)
+	echo "Check: ${unchanged} file(s) match .sops.yaml, ${differ} name other keys, ${failed} could not be checked."
+	if [[ "${differ}" -gt 0 ]]; then
+		echo "To give them the keys of .sops.yaml: rekey.sh (it needs a key that can decrypt them)."
+	fi
+	[[ "${differ}" -eq 0 && "${failed}" -eq 0 ]] || exit 1
+	;;
+dry-run)
 	echo "Dry run: ${rekeyed} file(s) would be re-keyed, ${unchanged} already match .sops.yaml, ${failed} failed."
-else
+	;;
+*)
 	echo "${rekeyed} file(s) re-keyed and staged, ${unchanged} already match .sops.yaml, ${failed} failed."
 	if [[ "${rekeyed}" -gt 0 ]]; then
-		echo "Review with: git diff --cached --stat    then commit."
+		echo "Review the keys above, then commit."
 	fi
-fi
+	;;
+esac
 [[ "${failed}" -eq 0 ]] || exit 1
