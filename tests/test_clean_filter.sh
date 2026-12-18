@@ -118,13 +118,119 @@ test_clean_ignores_recipient_variables() {
 	assert_not_contains "$(stored other.secret)" '"kms": [' "kms entry in the stored blob"
 }
 
+# only_key_b_rules <file> : a .sops.yaml whose one rule names key B only
+only_key_b_rules() {
+	printf 'creation_rules:\n  - path_regex: .*\n    key_groups:\n      - age:\n          - %s\n' "${AGE_PUB_B}" >"$1"
+}
+
+# SOPS_CONFIG left over from another project names its .sops.yaml. sops
+# took the rules from there: git add exited 0 and stored a secret that
+# nobody listed in this repository's .sops.yaml could decrypt.
+test_clean_ignores_sops_config() {
+	local blob
+	new_repo repo
+	only_key_b_rules ../other.sops.yaml
+	printf 'A=1\n' >.env
+	run env SOPS_CONFIG="${PWD}/../other.sops.yaml" git add .env
+	assert_eq "${RC}" "0" "git add with SOPS_CONFIG set"
+	blob="$(stored .env)"
+	assert_contains "${blob}" "${AGE_PUB_A}" "recipient from .sops.yaml"
+	assert_not_contains "${blob}" "${AGE_PUB_B}" "recipient from the file SOPS_CONFIG names"
+	assert_eq "$(plain_of_stored .env)" "A=1" "key A decrypts the staged blob"
+	assert_contains "${OUT}" "ignoring SOPS_CONFIG from the environment" "the note"
+}
+
+# A .sops.yaml in a subdirectory decides nothing: sops looks for one from
+# the current directory up, and git runs the filter at the top. A guard in
+# case sops changes that: the stand-in sops starts in the subdirectory, as
+# one that looked from the directory of the file would. The filter names
+# the top .sops.yaml with --config.
+test_clean_ignores_a_sops_yaml_in_a_subdirectory() {
+	local path
+	new_repo repo
+	mkdir sub
+	only_key_b_rules sub/.sops.yaml
+	printf 'A=1\n' >sub/.env
+	printf 'B=2\n' >sub/b.secret
+	git add sub/.env
+	(cd sub && git add b.secret)
+	stub ../fakebin sops <<'STUB'
+cd sub || exit 1
+exec "${REAL}" "$@"
+STUB
+	printf 'C=3\n' >sub/c.secret
+	run env PATH="${PWD}/../fakebin:${PATH}" git add sub/c.secret
+	assert_eq "${RC}" "0" "git add with a sops that starts in sub/"
+	for path in sub/.env sub/b.secret sub/c.secret; do
+		assert_contains "$(stored "${path}")" "${AGE_PUB_A}" "recipient of ${path} from the top .sops.yaml"
+		assert_not_contains "$(stored "${path}")" "${AGE_PUB_B}" "recipient of ${path} from sub/.sops.yaml"
+	done
+}
+
+# two_rules : a .sops.yaml whose rule for prod/ names key A, and whose
+# rule for everything else names key B. The class takes the separator of
+# Windows too: sops matches the path in the form of the system.
+two_rules() {
+	cat >.sops.yaml <<YAML
+creation_rules:
+  - path_regex: ^prod[/\\\\]
+    key_groups:
+      - age:
+          - ${AGE_PUB_A}
+  - path_regex: .*
+    key_groups:
+      - age:
+          - ${AGE_PUB_B}
+YAML
+}
+
+# assert_rule_of <path> <key> <other key> : the blob of <path> is for <key> only
+assert_rule_of() {
+	assert_contains "$(stored "$1")" "$2" "recipient of $1"
+	assert_not_contains "$(stored "$1")" "$3" "recipient of $1 from the other rule"
+}
+
+# sops matches path_regex against the path relative to the directory of
+# the config file. The filter gives both paths from the top of the
+# working tree; an anchored rule must still apply.
+test_clean_applies_path_rules_from_the_top() {
+	new_repo repo
+	two_rules
+	mkdir prod
+	printf 'A=1\n' >prod/.env
+	printf 'B=2\n' >other.secret
+	git add prod/.env other.secret
+	assert_rule_of prod/.env "${AGE_PUB_A}" "${AGE_PUB_B}"
+	assert_rule_of other.secret "${AGE_PUB_B}" "${AGE_PUB_A}"
+}
+
+# git started in a path through a symlink: the current directory of the
+# filter is that path, git names the top by its real path. Had the filter
+# given sops the one with --config and a path relative to the other, sops
+# would have matched the whole path, and prod/.env would have got the
+# rule for everything else.
+test_clean_applies_path_rules_through_a_symlinked_path() {
+	needs_symlinks
+	new_repo repo
+	two_rules
+	mkdir prod
+	printf 'A=1\n' >prod/.env
+	ln -s repo ../link
+	cd ../link || exit 1
+	run git add prod/.env
+	assert_eq "${RC}" "0" "git add through the symlink"
+	assert_rule_of prod/.env "${AGE_PUB_A}" "${AGE_PUB_B}"
+}
+
 # The filter must check what sops returns. This stand-in behaves like
 # sops <= 3.10.2 under a creation rule with encrypted_regex: a proper
 # envelope around content left in clear.
 test_clean_refuses_envelope_with_plaintext_data() {
 	new_repo repo
 	stub ../fakebin sops <<'STUB'
-if [[ "$1" == "encrypt" ]]; then
+sub="$1"
+[[ "${sub}" != "--config" ]] || sub="$3"
+if [[ "${sub}" == "encrypt" ]]; then
 	plain="$(cat)"
 	printf '{\n\t"data": "%s",\n\t"sops": {\n\t\t"mac": "ENC[AES256_GCM,data:AAAA,iv:aK0NDUmGF5rgQKERiDsl8ZmCs+7aY6DdOPGhvm21fiw=,tag:jZYZLFyNneDOtZnXYZjGaQ==,type:str]",\n\t\t"version": "3.10.2"\n\t}\n}\n' "${plain}"
 	exit 0
@@ -908,10 +1014,13 @@ test_clean_does_not_reuse_a_stored_blob_with_nul_bytes() {
 
 # counting_sops : a sops in fakebin (call it before new_repo) that writes
 # its subcommand to the file CALL_LOG names, then runs the real one. Not
-# a SOPS_* variable: those are part of what the cache remembers.
+# a SOPS_* variable: those are part of what the cache remembers. The
+# clean filter gives "--config <file>" before the subcommand.
 counting_sops() {
 	stub fakebin sops <<'STUB'
-printf '%s\n' "$1" >>"${CALL_LOG}"
+sub="$1"
+[[ "${sub}" != "--config" ]] || sub="$3"
+printf '%s\n' "${sub}" >>"${CALL_LOG}"
 exec "${REAL}" "$@"
 STUB
 }
@@ -1103,8 +1212,10 @@ test_clean_cache_follows_a_change_of_sops_yaml() {
 # that changes the rules while sops waits for a key service.
 rewriting_sops() {
 	stub fakebin sops <<'STUB'
-printf '%s\n' "$1" >>"${CALL_LOG}"
-if [[ "$1" == "encrypt" && -n "${NEW_RULES:-}" ]]; then
+sub="$1"
+[[ "${sub}" != "--config" ]] || sub="$3"
+printf '%s\n' "${sub}" >>"${CALL_LOG}"
+if [[ "${sub}" == "encrypt" && -n "${NEW_RULES:-}" ]]; then
 	cp "${NEW_RULES}" .sops.yaml
 fi
 exec "${REAL}" "$@"
