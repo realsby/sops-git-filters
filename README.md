@@ -412,7 +412,7 @@ result: fail copy
 
 It leaves decryption to `preflight.sh`, the blobs in the index to `encryption-guard.sh` and file modes to `harden-permissions.sh`.
 
-Each line starts with `ok`, `warn` or `FAIL` and the name of the check; the lines under it say what to do. The last line is for a program: `result: ok`, `result: warn <check>...` or `result: fail <check>...`. Exit status 0: set up right (warnings allowed). 1: at least one check failed. 2: the check could not run (not a repository, an unknown argument, `lib.sh` missing).
+Each line starts with `ok`, `warn` or `FAIL` and the name of the check; the lines under it say what to do. The last line is for a program: `result: ok`, `result: warn <check>...` or `result: fail <check>...`. Exit status 0: set up right (warnings allowed). 1: at least one check failed. 2: the check could not run (not a repository, an unknown argument, `lib.sh` missing, an unexpected error).
 
 ## The pre-commit guard
 

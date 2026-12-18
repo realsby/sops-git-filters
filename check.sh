@@ -49,10 +49,24 @@
 # ║    1  at least one check failed; the lines under it say what to  ║
 # ║       do (usually: run install.sh)                               ║
 # ║    2  the check could not run (not a repository, an unknown      ║
-# ║       argument, lib.sh missing)                                  ║
+# ║       argument, lib.sh missing, an unexpected error)             ║
 # ╚══════════════════════════════════════════════════════════════════╝
 
 set -euo pipefail
+# Whatever stops this script unexpectedly (errexit) ends it with exit
+# status 2, "could not check", never with 1, which says that the clone is
+# not set up right. Before the last lines, it exits on purpose with 0 or
+# 2 only.
+CHECK_DONE=0
+# shellcheck disable=SC2329  # run by the trap below
+on_exit() {
+	local status=$?
+	if [[ "${CHECK_DONE}" -eq 0 && "${status}" -ne 0 && "${status}" -ne 2 ]]; then
+		echo "check.sh: the check stopped at an unexpected error (exit status ${status})." >&2
+		exit 2
+	fi
+}
+trap on_exit EXIT
 
 # Byte-wise pattern matching, whatever the caller's locale is.
 export LC_ALL=C
@@ -233,16 +247,20 @@ else
 fi
 
 # ── hooks ────
-# hook_runs_installed_copy <file> : true when a line of the hook that is
-# not a comment runs the installed harden-permissions.sh, found through
-# `git rev-parse --git-common-dir` as in every line install.sh writes or
-# prints. A hook of before v3.0.0 ran the script of the working tree.
+# hook_runs_installed_copy <file> <hook name> : true when the hook runs
+# the installed harden-permissions.sh: it is, byte for byte, the hook
+# install.sh writes, or a line of it that is not a comment holds the
+# whole call, found through `git rev-parse --git-common-dir`, as in the
+# lines install.sh prints for the hooks of other tools. A hook written
+# by install.sh and changed since passes only that second test: with its
+# last call commented out, its assignments alone do not. A hook of
+# before v3.0.0 ran the script of the working tree.
 hook_runs_installed_copy() {
+	[[ "$(cat "$1" 2>/dev/null && printf x)" != "$(sgf_hook_text "$2" && printf x)" ]] || return 0
 	awk '
 	/^[ \t]*#/ { next }
-	index($0, "sops-git-filters/harden-permissions.sh") { harden = 1 }
-	index($0, "git-common-dir") { common = 1 }
-	END { exit !(harden && common) }
+	index($0, "git-common-dir") && index($0, "sops-git-filters/harden-permissions.sh") { found = 1 }
+	END { exit !found }
 	' "$1" 2>/dev/null
 }
 if [[ "${SOPS_FILTER_INSTALL_HOOKS:-1}" == "0" ]]; then
@@ -263,7 +281,7 @@ else
 		file="${HOOKS_DIR}/${hook_name}"
 		if [[ ! -f "${file}" ]]; then
 			missing="${missing} ${hook_name}"
-		elif ! hook_runs_installed_copy "${file}"; then
+		elif ! hook_runs_installed_copy "${file}" "${hook_name}"; then
 			if grep -qF "${SGF_HOOK_MARKER}" "${file}" 2>/dev/null; then
 				outdated="${outdated} ${hook_name}"
 			else
@@ -314,6 +332,7 @@ else
 fi
 
 # ── The line for a program ────
+CHECK_DONE=1
 if [[ -n "${FAILED}" ]]; then
 	echo "result: fail${FAILED}"
 	exit 1

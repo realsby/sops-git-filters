@@ -216,6 +216,18 @@ test_check_the_hooks() {
 	assert_contains "${OUT}" "do not run the installed copy (an earlier release, or changed by hand): post-commit" "hooks"
 	"${TOOL}/install.sh" >/dev/null
 
+	# A hook install.sh wrote, with its call commented out: its
+	# assignments still name the installed copy, but it runs nothing.
+	awk '/^"/ { $0 = "# " $0 } { print }' "${hooks}/post-merge" >../post-merge
+	cat ../post-merge >"${hooks}/post-merge"
+	# shellcheck disable=SC2016  # the text of the hook
+	assert_contains "$(cat "${hooks}/post-merge")" '# "${HARDEN}" --root' "test fixture: the call is a comment"
+	check_clone
+	assert_eq "${RC}" "1" "check.sh exit status with the call of a hook commented out"
+	assert_contains "${OUT}" "do not run the installed copy (an earlier release, or changed by hand): post-merge" "hooks"
+	rm "${hooks}/post-merge"
+	"${TOOL}/install.sh" >/dev/null
+
 	# A hook of another tool: install.sh leaves it alone and prints the
 	# line to add. A warning, not a failure, until the line is in it.
 	printf '#!/bin/sh\necho another tool\n' >"${hooks}/post-rewrite"
@@ -356,6 +368,21 @@ test_check_refuses_an_unknown_argument_and_needs_a_repository() {
 	check_clone --help
 	assert_eq "${RC}" "0" "check.sh --help exit status"
 	assert_contains "${OUT}" "Usage: check.sh" "check.sh --help"
+
+	# A git command that fails where none should: exit status 2, "could
+	# not check", not 1, which would say that the clone is set up wrong.
+	stub ../fakebin git <<'STUB'
+case " $* " in
+*" --git-path hooks "*)
+	echo "fatal: simulated failure" >&2
+	exit 128
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/check.sh"
+	assert_eq "${RC}" "2" "check.sh exit status after an unexpected error"
+	assert_contains "${OUT}" "check.sh: the check stopped at an unexpected error" "check.sh message"
 
 	mkdir ../not-a-repo
 	cd ../not-a-repo || exit 1
