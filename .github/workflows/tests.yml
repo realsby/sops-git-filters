@@ -1,8 +1,10 @@
 name: tests
 
-# Runs shellcheck and tests/run.sh. The tests use throwaway age keys in
-# throwaway repositories: no secret and no cloud credential is needed,
-# and after the tools are downloaded nothing touches the network.
+# Runs shellcheck and tests/run.sh. The tests use throwaway age and PGP
+# keys in throwaway repositories: no secret and no cloud credential is
+# needed, and after the tools are downloaded nothing touches the network.
+# The PGP tests need gpg: the runner images have it, the Alpine jobs
+# install it, and SGF_NO_SKIP=1 fails a job where they skip themselves.
 
 on:
   push:
@@ -243,7 +245,8 @@ jobs:
             --env SGF_NO_SKIP=1 --env SGF_HOOK_RUNNER=prek \
             --env SGF_AGE_KEYS="${SGF_AGE_KEYS}" \
             "${ALPINE_IMAGE}" sh -euc '
-              apk add --no-cache --quiet bash git
+              # gnupg: for the PGP tests
+              apk add --no-cache --quiet bash git gnupg
               # What this job is for: awk must be the one of busybox.
               awk="$(readlink -f "$(command -v awk)")"
               if [ "${awk}" != /bin/busybox ]; then
@@ -288,7 +291,8 @@ jobs:
             --env SGF_AGE_KEYS="${SGF_AGE_KEYS}" \
             --env SGF_ALLOW_SKIP="${ALLOW_SKIP}" \
             "${ALPINE_IMAGE}" sh -euc '
-              apk add --no-cache --quiet bash git
+              # gnupg: for the PGP tests
+              apk add --no-cache --quiet bash git gnupg
               # What this job is for: git must be 2.18.
               version="$(git --version)"
               case "${version}" in

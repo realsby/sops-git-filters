@@ -7,9 +7,10 @@
 # ║    tests/run.sh guard      run the tests whose name has "guard"  ║
 # ║                                                                  ║
 # ║  Needs git, sops and age-keygen on PATH. Every test works in a   ║
-# ║  throwaway repository with a throwaway age key. The runner       ║
-# ║  re-executes itself in an EMPTY environment, so nothing from     ║
-# ║  your own git, sops, AWS or GPG setup is read, and no test       ║
+# ║  throwaway repository with a throwaway age key; the PGP tests    ║
+# ║  make throwaway gpg keys and skip themselves without gpg. The    ║
+# ║  runner re-executes itself in an EMPTY environment, so nothing   ║
+# ║  from your own git, sops, AWS or GPG setup is read, and no test  ║
 # ║  touches the network.                                            ║
 # ║                                                                  ║
 # ║    SGF_TOOL_DIR=<dir>   test the scripts of another checkout     ║
