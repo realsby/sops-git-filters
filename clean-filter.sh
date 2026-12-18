@@ -293,11 +293,13 @@ fi
 
 # ── .sops.yaml alone decides the recipients ────
 # sops lets these variables replace the keys of the matching creation
-# rule. Exported in a shell for some other project, they would encrypt
-# this repository's secrets for the wrong recipients, and nobody listed
-# in .sops.yaml could decrypt the result. Drop them before encrypting.
+# rule, and SOPS_CONFIG replace .sops.yaml itself. Exported in a shell
+# for some other project, they would encrypt this repository's secrets
+# for the wrong recipients, and nobody listed in .sops.yaml could decrypt
+# the result. Drop them before encrypting. (encrypt_input names
+# .sops.yaml with --config as well.)
 for var in SOPS_AGE_RECIPIENTS SOPS_KMS_ARN SOPS_GCP_KMS_IDS SOPS_AZURE_KEYVAULT_URLS \
-	SOPS_VAULT_URIS SOPS_PGP_FP SOPS_HUAWEICLOUD_KMS_IDS; do
+	SOPS_VAULT_URIS SOPS_PGP_FP SOPS_HUAWEICLOUD_KMS_IDS SOPS_CONFIG; do
 	if [[ -n "${!var:-}" ]]; then
 		echo "sops clean filter: ignoring ${var} from the environment (.sops.yaml decides the recipients)" >&2
 		unset "${var}"
@@ -367,13 +369,22 @@ say_key_change() { # <new document>
 ENCRYPTED=""
 encrypt_input() {
 	local encrypted why
-	# --filename-override tells SOPS which .sops.yaml creation rule to
-	# match (stdin has no filename of its own). The result is held back
-	# until it has been checked; the trailing x keeps its final newline.
-	# No file argument: sops reads stdin then (lib.sh, SGF_MIN_SOPS_VERSION).
-	encrypted="$(printf '%s' "${INPUT}" | sops encrypt \
+	# --config: the .sops.yaml at the top of the working tree decides the
+	# recipients, never another one (SOPS_CONFIG, or one sops would look
+	# up). sops takes the flag before the subcommand only.
+	# --filename-override: the path whose creation rule applies (stdin has
+	# no name). sops matches path_regex against it relative to the
+	# directory of the config file, and makes a relative path absolute
+	# with the current directory. When git was started in a path through a
+	# symlink, that is another string for the top than PROJECT_ROOT: with a
+	# relative path sops would match the whole path, and a rule such as
+	# ^prod/ would not apply. So both paths start with PROJECT_ROOT.
+	# The result is held back until it has been checked; the trailing x
+	# keeps its final newline. No file argument: sops reads stdin then
+	# (lib.sh, SGF_MIN_SOPS_VERSION).
+	encrypted="$(printf '%s' "${INPUT}" | sops --config "${PROJECT_ROOT}/.sops.yaml" encrypt \
 		"${ENCRYPT_ARGS[@]}" \
-		--filename-override "${FILENAME}" && printf x)" || return 1
+		--filename-override "${PROJECT_ROOT}/${FILENAME}" && printf x)" || return 1
 	encrypted="${encrypted%x}"
 
 	# ── Never trust the output unseen ────
@@ -442,8 +453,7 @@ is_complete_doc() {
 # Not used:
 #   - with SOPS_FILTER_CACHE=0;
 #   - with SOPS_FILTER_FORCE_REENCRYPT=1, which asks for a new encryption;
-#   - with SOPS_CONFIG set, or outside the top of the working tree: sops
-#     would read another .sops.yaml than the one in the question.
+#   - outside the top of the working tree (the filter started by hand).
 # Any failure of the cache (see lib.sh) leaves the filter as it was.
 CACHE_COMMON_DIR=""
 CACHE_SOPS_YAML=""
@@ -560,7 +570,7 @@ replay_encryption() {
 	printf '%s' "${doc}"
 }
 
-if [[ "${SOPS_FILTER_CACHE:-}" != "0" && "${SOPS_FILTER_FORCE_REENCRYPT:-}" != "1" && -z "${SOPS_CONFIG:-}" ]] &&
+if [[ "${SOPS_FILTER_CACHE:-}" != "0" && "${SOPS_FILTER_FORCE_REENCRYPT:-}" != "1" ]] &&
 	[[ . -ef "${PROJECT_ROOT}" && -r "${PROJECT_ROOT}/.sops.yaml" ]] &&
 	CACHE_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null)" && [[ -n "${CACHE_COMMON_DIR}" ]] &&
 	read_sops_yaml CACHE_SOPS_YAML; then
