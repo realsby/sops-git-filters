@@ -30,8 +30,8 @@ jobs:
     env:
       # Pinned: the shellcheck on the runner image changes with the image,
       # and its findings change with its version.
-      SHELLCHECK_VERSION: "0.11.0"
-      SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+      SHELLCHECK_VERSION: "0.12.0"
+      SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -310,7 +310,9 @@ jobs:
           # with 2.25, the pre-merge-commit hook with 2.24. A merge
           # through the merge driver needs the ort strategy: the default
           # of merge, rebase and cherry-pick since 2.34, of stash pop
-          # since 2.37 (README, Requirements).
+          # since 2.37 (README, Requirements). prek runs `git diff
+          # --no-relative` from 0.5.4 on, an option of git 2.28: the hook
+          # tests that commit through it skip themselves too.
           ALLOW_SKIP: >-
             test_guard_names_attr_tree_when_plaintext_is_staged
             test_layout_sparse_checkout
@@ -327,6 +329,9 @@ jobs:
             test_layout_tool_path_that_needs_quoting_outside_the_repo
             test_layout_non_ascii_tool_path_inside_the_repo
             test_layout_non_ascii_tool_path_outside_the_repo
+            test_precommit_stash_keeps_unstaged_edits_of_a_secret
+            test_precommit_guard_blocks_plaintext_in_a_clone_without_filters
+            test_precommit_guard_from_the_manifest_of_a_hook_repository
             test_guard_blocks_a_merge_as_the_pre_merge_commit_hook
             test_precommit_guard_blocks_a_merge_in_a_clone_without_filters
             test_precommit_guard_from_the_manifest_blocks_a_merge
