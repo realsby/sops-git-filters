@@ -31,7 +31,9 @@
 # ║  difference and stops at its question, before it asks for the    ║
 # ║  data key. No key service is contacted, and nothing is staged.   ║
 # ║  sops matches the creation rules itself: this script never       ║
-# ║  parses .sops.yaml. Run it in CI next to the guard.              ║
+# ║  parses .sops.yaml. Run it in CI next to the guard. It compares  ║
+# ║  the names of the keys as sops reads them; who can decrypt only  ║
+# ║  the keys can show.                                              ║
 # ║                                                                  ║
 # ║  REMOVING a recipient: updatekeys keeps the data key, and        ║
 # ║  history keeps the old blobs. Whoever was removed could read     ║
@@ -157,7 +159,9 @@ CHANGES_HEADER="The following changes will be made to the file's groups:"
 # more than one. A name of more than 200 characters (a post-quantum age
 # recipient has about 2,000) is cut as the clean filter cuts it: its
 # first 24 and last 8 characters and its length. A control character in
-# a name, which a hand-made document can hold, is printed as "?".
+# a name, which only a hand-made document can hold, is printed as "?";
+# a newline there splits the name, and its pieces are read as lines of
+# their own. Nothing decides on these lines: they only show the keys.
 key_changes() {
 	awk '
 	function shown(name,    n) {

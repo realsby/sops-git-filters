@@ -332,6 +332,46 @@ STUB
 	assert_eq "$(git ls-files -s)" "${index_before}" "the index"
 }
 
+# The same in the dotenv format, whose metadata are sops_ lines.
+test_rekey_check_dotenv() {
+	new_repo repo dotenv
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "0" "rekey.sh --check exit status, the keys are equal"
+	write_sops_yaml "${AGE_PUB_B}"
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status, a key more in .sops.yaml"
+	assert_contains "${OUT}" "differs  .env"$'\n'"          added:   $(shown_key "${AGE_PUB_B}")"$'\n' "the file and the key"
+}
+
+# A sops that re-keys without asking (exit 0, no list of changes, the
+# copy rewritten) must not pass for a match: a changed copy is a
+# difference.
+test_rekey_check_takes_a_changed_copy_for_a_difference() {
+	new_repo repo
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	local index_before
+	index_before="$(git ls-files -s)"
+	stub ../fakebin sops <<'STUB'
+case " $* " in
+*" updatekeys "*)
+	for file in "$@"; do :; done
+	printf ' ' >>"${file}"
+	exit 0
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status"
+	assert_contains "${OUT}" "differs  .env: sops updatekeys changed the copy without asking" "rekey.sh --check output"
+	assert_eq "$(git ls-files -s)" "${index_before}" "the index"
+}
+
 # A file that sops cannot check (here: no creation rule matches it) fails
 # the check; the others are still checked.
 test_rekey_check_fails_for_a_file_it_cannot_check() {
