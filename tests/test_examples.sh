@@ -73,3 +73,31 @@ test_examples_gitattributes_end_to_end() {
 	printf 'TOKEN=put-your-token-here\nMORE=\n' >.env.example
 	assert_contains "$(git diff -- .env.example)" "+MORE=" "git diff of the template is a text diff"
 }
+
+# The release that lib.sh names is the one the examples name: the tag in
+# the README's update steps and pre-commit example, the rev of the
+# manifest's example, and the newest heading of CHANGELOG.md (below
+# "## Unreleased", if there is one). A copy that a release missed sends
+# users to the tag before it.
+test_examples_name_the_version_of_lib_sh() {
+	local version check file prefix tags changelog heading
+	version="$(sed -n 's/^SGF_VERSION="\(.*\)"$/\1/p' "${SGF_TOOL_DIR}/lib.sh")"
+	[[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "SGF_VERSION in lib.sh: [${version}]"
+
+	for check in "README.md:checkout " "README.md:sops-git-filters " "README.md:rev: " ".pre-commit-hooks.yaml:rev: "; do
+		file="${check%%:*}"
+		prefix="${check#*:}"
+		tags="$(grep -Eo -- "${prefix}v[0-9]+\.[0-9]+\.[0-9]+" "${SGF_TOOL_DIR}/${file}" | sed "s/^${prefix}//" | sort -u)"
+		assert_eq "${tags}" "v${version}" "the tags that ${file} names after '${prefix}'"
+	done
+
+	# The newest section but "## Unreleased": its heading, then its text.
+	# CRs come from a checkout with core.autocrlf=true (Git for Windows).
+	changelog="$(tr -d '\r' <"${SGF_TOOL_DIR}/CHANGELOG.md" | awk '
+		/^## / && $0 != "## Unreleased" { n++ }
+		n == 1')"
+	heading="${changelog%%$'\n'*}"
+	[[ "${heading}" == "## v${version} — "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] ]] ||
+		fail "the newest release heading of CHANGELOG.md: expected [## v${version} — <date>], got [${heading}]"
+	assert_contains "${changelog}" "...v${version})" "the compare link under ${heading}"
+}
