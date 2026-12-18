@@ -630,17 +630,22 @@ function open_ended(s,    n) {
 # with those quotes put back. The pieces are joined four at a time, then
 # in pairs, level by level, so each character is copied about log2 of
 # their number times. Added one piece at a time, the string was copied
-# once per piece: with 400 KB of \" that took seconds.
-function joined(f, l,    i, j, n) {
+# once per piece: with 400 KB of \" that took seconds. What a level has
+# joined is deleted, and so is the result once it is returned: no copy
+# stays in Piece for the rest of the document.
+function joined(f, l,    i, j, n, s) {
 	n = 0
 	for (i = f; i + 3 <= l; i += 4) Piece[++n] = part[i] "\"" part[i + 1] "\"" part[i + 2] "\"" part[i + 3]
 	while (i <= l) Piece[++n] = part[i++]
 	while (n > 1) {
 		j = 0
 		for (i = 1; i <= n; i += 2) Piece[++j] = (i < n) ? Piece[i] "\"" Piece[i + 1] : Piece[i]
+		for (i = j + 1; i <= n; i++) delete Piece[i]
 		n = j
 	}
-	return Piece[1]
+	s = Piece[1]
+	delete Piece[1]
+	return s
 }
 
 failed { next }
