@@ -146,7 +146,7 @@ It blocks the commit when:
 - `$GIT_DIR/info/attributes` sets `filter` to anything but `sops`, or sets or redefines a macro, or that file, `core.attributesFile` or the system attributes file defines a macro that does;
 - it cannot list the index, read the attributes or read a blob.
 
-For a merge that needs no manual step git runs the pre-merge-commit hook, not the pre-commit hook: install the guard as both. `--no-verify` skips both, and a fast-forward, a rebase or a cherry-pick that needs no manual step runs neither: run the guard in CI too. Details are under [The pre-commit guard](#the-pre-commit-guard).
+For a merge that needs no manual step git runs the pre-merge-commit hook, not the pre-commit hook: install the guard as both. `--no-verify` skips both, and neither runs for a fast-forward, nor for a rebase, a cherry-pick, a revert or a `git am` that needs no manual step: run the guard in CI too. Details are under [The pre-commit guard](#the-pre-commit-guard).
 
 ### When two branches change a secret
 
@@ -241,7 +241,7 @@ repos:
         stages: [pre-commit, pre-merge-commit]
 ```
 
-This does **not** install the clean/smudge filters: files are not encrypted automatically, but plaintext commits are blocked. With `stages` and `default_install_hook_types` as above, `pre-commit install` installs the guard as the pre-merge-commit hook too, so a merge that needs no manual step is checked as well. Without `default_install_hook_types`, only the pre-commit hook is installed. The `stages` line is needed with a tag whose manifest names `pre-commit` only (v4.0.1 and older).
+This does **not** install the clean/smudge filters: files are not encrypted automatically, but plaintext commits are blocked. With `stages` and `default_install_hook_types` as above, `pre-commit install` installs the guard as the pre-merge-commit hook too, so a merge that needs no manual step is checked as well. Without `default_install_hook_types`, only the pre-commit hook is installed. The `stages` line is needed with a tag whose manifest names `pre-commit` only (v4.0.1 and older). Other hooks without `stages` then run before a merge commit too: see [The pre-commit guard](#the-pre-commit-guard).
 
 ## Setup walkthrough
 
@@ -395,7 +395,7 @@ If step 3 ends with `STILL ENCRYPTED IN THE WORKING TREE` and exit status 3, `so
 - Takes time per SOPS-managed file, not per tracked file: git lists the index and its attributes, and only the managed entries are checked one by one. With 60,000 tracked files and 11 secrets a run takes about 0.4 s.
 - Fails closed: if it cannot list the index, read the attributes or read a blob, the commit is blocked.
 
-Git runs no pre-commit hook for a merge that needs no manual step: it runs the pre-merge-commit hook (git 2.24 or later). Install the guard as both hooks, as shown below. A merge that brings a plaintext secret then stops before its commit, and `git merge --abort` undoes it. The guard does not stop a commit made with `--no-verify`, which skips both hooks, nor what a fast-forward brings, nor a rebase or a cherry-pick that needs no manual step: these run neither hook. Run the same script in CI to cover those (it needs only a checkout, no keys).
+Git runs no pre-commit hook for a merge that needs no manual step: it runs the pre-merge-commit hook (git 2.24 or later). Install the guard as both hooks, as shown below. A merge that brings a plaintext secret then stops before its commit, and `git merge --abort` undoes it. The guard does not stop a commit made with `--no-verify`, which skips both hooks, nor what a fast-forward brings, nor a rebase, a cherry-pick, a revert or a `git am` that needs no manual step: these run neither hook. Run the same script in CI to cover those (it needs only a checkout, no keys).
 
 To fix a file it reports: run `install.sh`, then `git add --renormalize -- <file>`, and rotate the secret if it was ever pushed.
 
@@ -413,7 +413,7 @@ With the [pre-commit framework](https://pre-commit.com), using the submodule pat
       stages: [pre-commit, pre-merge-commit]
 ```
 
-The framework installs the pre-commit hook only, unless told otherwise: run `pre-commit install -t pre-commit -t pre-merge-commit`, or put `default_install_hook_types: [pre-commit, pre-merge-commit]` at the top of `.pre-commit-config.yaml`.
+The framework installs the pre-commit hook only, unless told otherwise: run `pre-commit install -t pre-commit -t pre-merge-commit`, or put `default_install_hook_types: [pre-commit, pre-merge-commit]` at the top of `.pre-commit-config.yaml`. The other hooks of your configuration that name no `stages` then run before a merge commit too, since the framework runs such a hook at every stage, and a formatter there can stop a merge. To keep them at commit time, add `default_stages: [pre-commit]`; the guard names its own stages.
 
 Or as plain git hooks:
 
