@@ -24,7 +24,7 @@ repos:
         entry: utilities/sops-git-filters/encryption-guard.sh
         pass_filenames: false
         always_run: true
-        stages: [pre-commit]
+        stages: [pre-commit, pre-merge-commit]
 YAML
 	git add .pre-commit-config.yaml
 	git commit -q -m "hook configuration"
@@ -72,4 +72,37 @@ test_precommit_guard_blocks_plaintext_in_a_clone_without_filters() {
 	run git commit -m "plaintext secret from a clone without filters"
 	assert_ne "${RC}" "0" "git commit exit status"
 	assert_contains "${OUT}" "COMMIT BLOCKED" "guard message"
+}
+
+# Git runs no pre-commit hook for a merge that needs no manual step. With
+# the stage pre-merge-commit in the configuration and that hook type
+# installed (README), the framework runs the guard before the merge
+# commit: a branch that brings a plaintext secret into a clone without
+# the filters stops there, and MERGE_HEAD stays (audit SEC-004).
+test_precommit_guard_blocks_a_merge_in_a_clone_without_filters() {
+	local runner head
+	runner="$(hook_runner)"
+	[[ -n "${runner}" ]] || skip "pre-commit / prek not on PATH"
+	git_at_least 2.24 || skip "git $(git --version | awk '{print $3}') runs no pre-merge-commit hook (git 2.24 or later)"
+	precommit_repo "${runner}"
+	cd ..
+
+	fresh_clone repo clone
+	"${runner}" install -t pre-commit -t pre-merge-commit >/dev/null
+	# Committed where the guard did not run.
+	git checkout -q -b plaintext
+	printf 'A=plaintext\nB=2\n' >.env
+	git add .env
+	git commit -q --no-verify -m "plaintext secret"
+	git checkout -q main
+	echo notes >NOTES.txt
+	git add NOTES.txt
+	git commit -q -m "notes"
+	head="$(git rev-parse HEAD)"
+
+	run git merge --no-edit plaintext
+	assert_ne "${RC}" "0" "git merge exit status"
+	assert_contains "${OUT}" "COMMIT BLOCKED" "guard message"
+	assert_eq "$(git rev-parse HEAD)" "${head}" "HEAD after the blocked merge"
+	git rev-parse -q --verify MERGE_HEAD >/dev/null || fail "MERGE_HEAD is gone after the blocked merge"
 }

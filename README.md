@@ -146,7 +146,7 @@ It blocks the commit when:
 - `$GIT_DIR/info/attributes` sets `filter` to anything but `sops`, or sets or redefines a macro, or that file, `core.attributesFile` or the system attributes file defines a macro that does;
 - it cannot list the index, read the attributes or read a blob.
 
-`git commit --no-verify` skips it, and so does a merge that needs no manual step: run it in CI too. Details are under [The pre-commit guard](#the-pre-commit-guard).
+For a merge that needs no manual step git runs the pre-merge-commit hook, not the pre-commit hook: install the guard as both. `--no-verify` skips both, and a fast-forward, a rebase or a cherry-pick that needs no manual step runs neither: run the guard in CI too. Details are under [The pre-commit guard](#the-pre-commit-guard).
 
 ### When two branches change a secret
 
@@ -191,9 +191,10 @@ flowchart LR
 
 ## Requirements
 
-- `git` ≥ 2.18, `bash` ≥ 3.2 (macOS stock bash is fine). The newest git feature the scripts use is `git config --type=path` (2.18); the `attr:` pathspec and `git rev-parse --absolute-git-dir` need 2.13, and `git add --renormalize`, which the messages tell you to run, 2.16. CI runs the tests with git 2.18 and with the current git of its Ubuntu, macOS and Windows runners. Two things need a newer git:
+- `git` ≥ 2.18, `bash` ≥ 3.2 (macOS stock bash is fine). The newest git feature the scripts use is `git config --type=path` (2.18); the `attr:` pathspec and `git rev-parse --absolute-git-dir` need 2.13, and `git add --renormalize`, which the messages tell you to run, 2.16. CI runs the tests with git 2.18 and with the current git of its Ubuntu, macOS and Windows runners. Three things need a newer git:
   - **The merge driver** (`merge=sops`, see [Merging secrets](#merging-secrets)) needs git 2.34 for `git merge`, `rebase`, `cherry-pick` and `revert`, and git 2.37 for `git stash pop` and `apply`. Older git merges with its "recursive" strategy, which runs the clean filter again on the file the driver merged. Encryption is randomized, so that gives other ciphertext than the driver's, and git stops: `add_cacheinfo failed to refresh for path '.env'; merge aborting`. The merged plaintext is then in the working tree, uncommitted, and no merge is in progress; `git checkout -- <file>` gets your version back. From those versions on git merges with the "ort" strategy, which does not check the file again.
   - **The permission hook after `git cherry-pick` and `git revert`** runs from git 2.25 on. Older git runs no hook after them, and the file keeps your umask mode until the next checkout, merge or commit.
+  - **The guard before a merge commit** (the pre-merge-commit hook, see [The pre-commit guard](#the-pre-commit-guard)) runs from git 2.24 on. Older git runs no hook for a merge that needs no manual step.
 - [`sops`](https://github.com/getsops/sops) ≥ 3.12.1 on PATH (with GCP KMS, take 3.12.2 or newer: 3.12.1 also asks for the permission `serviceusage.services.use`). `install.sh` refuses older versions, for two reasons. `sops` 3.11.0 cannot decrypt with a post-quantum age key, and one such key in a key file makes it fail with every other key in that file too. And up to 3.10.2, `sops` stores the whole file in clear when the matching `.sops.yaml` rule uses `encrypted_regex`, `unencrypted_regex`, `encrypted_suffix` or `unencrypted_suffix`. Tested up to 3.13.3. The checks accept only the metadata fields `sops` writes up to that release: if a later `sops` adds a field, its documents are refused (never let through) and the message names the field. Update this tool then.
 - A SOPS key backend: [age](https://github.com/FiloSottile/age) (simplest; 1.3.0 or newer to make a post-quantum key), or any KMS SOPS supports
 
@@ -231,6 +232,7 @@ If you only want the commit-time guard (e.g. filters are managed some other way)
 
 ```yaml
 # .pre-commit-config.yaml
+default_install_hook_types: [pre-commit, pre-merge-commit]
 repos:
   - repo: https://github.com/realsby/sops-git-filters
     rev: v4.0.1
@@ -238,7 +240,7 @@ repos:
       - id: sops-encryption-guard
 ```
 
-This does **not** install the clean/smudge filters: files are not encrypted automatically, but plaintext commits are blocked.
+This does **not** install the clean/smudge filters: files are not encrypted automatically, but plaintext commits are blocked. With `default_install_hook_types` as above, `pre-commit install` installs the guard as the pre-merge-commit hook too, so a merge that needs no manual step is checked as well; without it, only the pre-commit hook is installed.
 
 ## Setup walkthrough
 
@@ -324,7 +326,7 @@ Verify before your first push: `git show :.env` must print SOPS ciphertext (`ENC
 [tasks.setup]
 run = """
 git submodule update --init utilities/sops-git-filters
-pre-commit install
+pre-commit install -t pre-commit -t pre-merge-commit
 ./utilities/sops-git-filters/install.sh
 """
 ```
@@ -392,7 +394,7 @@ If step 3 ends with `STILL ENCRYPTED IN THE WORKING TREE` and exit status 3, `so
 - Takes time per SOPS-managed file, not per tracked file: git lists the index and its attributes, and only the managed entries are checked one by one. With 60,000 tracked files and 11 secrets a run takes about 0.4 s.
 - Fails closed: if it cannot list the index, read the attributes or read a blob, the commit is blocked.
 
-It does not stop a commit made with `--no-verify`, and git runs no pre-commit hook for a merge that needs no manual step. Run the same script in CI to cover those (it needs only a checkout, no keys).
+Git runs no pre-commit hook for a merge that needs no manual step: it runs the pre-merge-commit hook (git 2.24 or later). Install the guard as both hooks, as shown below. A merge that brings a plaintext secret then stops before its commit, and `git merge --abort` undoes it. The guard does not stop a commit made with `--no-verify`, which skips both hooks, nor what a fast-forward brings, nor a rebase or a cherry-pick that needs no manual step: these run neither hook. Run the same script in CI to cover those (it needs only a checkout, no keys).
 
 To fix a file it reports: run `install.sh`, then `git add --renormalize -- <file>`, and rotate the secret if it was ever pushed.
 
@@ -407,10 +409,26 @@ With the [pre-commit framework](https://pre-commit.com), using the submodule pat
       entry: utilities/sops-git-filters/encryption-guard.sh
       pass_filenames: false
       always_run: true
-      stages: [pre-commit]
+      stages: [pre-commit, pre-merge-commit]
 ```
 
-Or as a plain git hook: `ln -s ../../utilities/sops-git-filters/encryption-guard.sh .git/hooks/pre-commit`. On Windows, `ln -s` in Git Bash copies the file unless symbolic links are turned on, and the copy does not find `lib.sh`, so every commit stops. Write a hook that runs the guard instead (git runs it from the top of the working tree): `printf '#!/bin/sh\nexec utilities/sops-git-filters/encryption-guard.sh\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit`.
+The framework installs the pre-commit hook only, unless told otherwise: run `pre-commit install -t pre-commit -t pre-merge-commit`, or put `default_install_hook_types: [pre-commit, pre-merge-commit]` at the top of `.pre-commit-config.yaml`.
+
+Or as plain git hooks:
+
+```sh
+ln -s ../../utilities/sops-git-filters/encryption-guard.sh .git/hooks/pre-commit
+ln -s ../../utilities/sops-git-filters/encryption-guard.sh .git/hooks/pre-merge-commit
+```
+
+On Windows, `ln -s` in Git Bash copies the file unless symbolic links are turned on, and the copy does not find `lib.sh`, so every commit stops. Write hooks that run the guard instead (git runs them from the top of the working tree):
+
+```sh
+for hook in pre-commit pre-merge-commit; do
+  printf '#!/bin/sh\nexec utilities/sops-git-filters/encryption-guard.sh\n' >".git/hooks/${hook}"
+  chmod +x ".git/hooks/${hook}"
+done
+```
 
 ## Merging secrets
 
@@ -630,9 +648,9 @@ tests/run.sh guard      # only the tests whose name contains "guard"
 
 Needs `git`, `sops` and `age-keygen` on PATH. Every test builds a throwaway repository with a throwaway age key. The runner restarts itself in an empty environment, so it reads nothing from your own git, sops or AWS configuration, and it never touches the network. `SGF_TOOL_DIR=<other checkout> tests/run.sh` runs the same tests against the scripts of another checkout, which is how a fix is shown to fail before and pass after. `SGF_AGE_KEYS=classic` or `pq` picks the kind of age key the tests make (X25519, or post-quantum, which needs age 1.3.0); not set, they take what `age-keygen` writes by itself.
 
-Two tests drive the [pre-commit](https://pre-commit.com) framework (or `prek`) and are skipped when neither is on PATH. `SGF_HOOK_RUNNER=prek` picks the one to use, and `SGF_NO_SKIP=1` turns a skipped test into a failure, except for the tests that `SGF_ALLOW_SKIP` names (test names, separated by spaces). A selection that matches no test fails too. A test of something the system at hand lacks skips itself: a git feature newer than that git, Unix file modes, symbolic links, a file name the file system cannot hold.
+Three tests drive the [pre-commit](https://pre-commit.com) framework (or `prek`) and are skipped when neither is on PATH. `SGF_HOOK_RUNNER=prek` picks the one to use, and `SGF_NO_SKIP=1` turns a skipped test into a failure, except for the tests that `SGF_ALLOW_SKIP` names (test names, separated by spaces). A selection that matches no test fails too. A test of something the system at hand lacks skips itself: a git feature newer than that git, Unix file modes, symbolic links, a file name the file system cannot hold.
 
-CI (`.github/workflows/tests.yml`) runs shellcheck and the suite on Linux and macOS, with the oldest `sops` that `install.sh` accepts and with a current one, each with X25519 and with post-quantum age keys. It downloads `sops`, `age`, `prek` and shellcheck from their GitHub releases and checks each file against a SHA-256 pinned in the repository (`tests/ci-install-tools.sh`) before using it. The two hook tests run there with that `prek`, and `SGF_NO_SKIP=1` is set: a test that skips itself fails the job. One more job sets `core.autocrlf=true`, adds this repository as a submodule of a new repository, runs `install.sh` from it and commits a secret with the guard as the pre-commit hook: it fails when a script is checked out with CRLF line endings.
+CI (`.github/workflows/tests.yml`) runs shellcheck and the suite on Linux and macOS, with the oldest `sops` that `install.sh` accepts and with a current one, each with X25519 and with post-quantum age keys. It downloads `sops`, `age`, `prek` and shellcheck from their GitHub releases and checks each file against a SHA-256 pinned in the repository (`tests/ci-install-tools.sh`) before using it. The hook tests run there with that `prek`, and `SGF_NO_SKIP=1` is set: a test that skips itself fails the job. One more job sets `core.autocrlf=true`, adds this repository as a submodule of a new repository, runs `install.sh` from it and commits a secret with the guard as the pre-commit hook: it fails when a script is checked out with CRLF line endings.
 
 A second workflow (`.github/workflows/rolling.yml`) runs the suite every Saturday on Linux and macOS with the newest `sops`, `age`, `git`, bash and gawk from nixpkgs, so a release that breaks the filters shows here first. GitHub disables its schedule after 60 days without activity in this repository, so the run fails on the last two Saturdays before that day; `gh workflow enable rolling.yml` turns it on again afterwards.
 
