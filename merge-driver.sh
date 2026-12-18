@@ -102,7 +102,7 @@ WORK="$(mktemp -d "${GIT_DIR_ABS}/sops-merge.XXXXXX")" || fail "cannot create a 
 trap 'rm -rf "${WORK}"' EXIT
 trap 'exit 129' HUP INT TERM
 # For the next run: this one is alive as long as this process is.
-printf '%s\n' "$$" >"${WORK}/pid"
+sgf_work_dir_owner >"${WORK}/pid"
 
 # decrypt_version <file with the stored blob> <file for the plaintext> <which>
 decrypt_version() {
@@ -159,7 +159,10 @@ fi
 # and verifies what sops returns.
 "${SCRIPT_DIR}/clean-filter.sh" "${PATHNAME}" <"${WORK}/ours" >"${WORK}/result" ||
 	fail "could not encrypt the merged ${PATHNAME} (see the message above)"
-cat "${WORK}/result" >"${OURS}"
+# Opened first: %A is emptied only once the result can be read.
+exec 3<"${WORK}/result" || fail "cannot read the merged ${PATHNAME} (its work directory under ${GIT_DIR_ABS} is gone)"
+cat <&3 >"${OURS}"
+exec 3<&-
 
 if [[ "${merge_status}" -ne 0 ]]; then
 	echo "sops merge driver: CONFLICT in ${PATHNAME}. The working copy has conflict markers, in plaintext." >&2

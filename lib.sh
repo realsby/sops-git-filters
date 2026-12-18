@@ -1380,31 +1380,54 @@ sgf_cache_sweep() {
 # is where its runs make theirs.
 #
 # sgf_left_behind <directory> <minutes> : true when the run that made the
-# directory is over. Right after it made the directory, a run writes its
-# process id into the file "pid" there. The run is over when
-#   - the directory is older than <minutes> (its modification time): no
-#     run takes that long;
-#   - or that process id is not running (kill -0 sends no signal, it only
-#     asks).
-# A directory without a process id belongs to a run that is starting: it
-# stays until it is older than <minutes>. So does one whose process id
-# was given to another process since: a reused id keeps a directory
-# longer, it never removes the one of a run that is alive. kill -0 sees
-# the processes of this user (a directory of another user is never
-# taken) in this process namespace, and on Windows those of the same Git
-# Bash (MSYS2): its process ids, not those of Windows, are the ones
-# recorded and asked for.
+# directory is over. Right after it made the directory, a run writes into
+# its file "pid" one line: its process id, the host name and the OSTYPE
+# of its bash (sgf_work_dir_owner). The run is over when
+#   - that process is gone: kill -0 says "No such process" (it sends no
+#     signal, it only asks), on the same host and the same kind of
+#     system. Any other answer ("Operation not permitted", a process of
+#     a sandbox) counts as running;
+#   - or the directory is older than a day (its modification time): a
+#     process id that was given to another process since keeps a
+#     directory up to that long, and so does a process that cannot be
+#     asked here (a run in a container or on another host that shares
+#     the working tree, a run of WSL seen from Git Bash);
+#   - or, without a process id (a run that is starting, or the pid file
+#     of a release before 4.1.0 for rekey.sh), the directory is older
+#     than <minutes>.
+# A run that is alive is never taken for one that is over, except by a
+# bash that cannot see its process and still has the same host name and
+# OSTYPE: two Git Bash installations side by side on Windows (each MSYS2
+# runtime has its own process ids), or a container started with the
+# host's name. That run then fails (the merge driver cannot read its
+# files), and nothing is written anywhere else. A directory of another
+# user is never taken.
 sgf_left_behind() {
-	local pid=""
+	local pid="" host="" kind="" rest="" answer
 	[[ -d "$1" && ! -L "$1" && -O "$1" ]] || return 1
-	if [[ -n "$(find "$1" -maxdepth 0 -mmin "+$2" 2>/dev/null)" ]]; then
-		return 0
+	if [[ -f "$1/pid" && ! -L "$1/pid" ]]; then
+		IFS=' ' read -r pid host kind rest 2>/dev/null <"$1/pid" || true
 	fi
-	[[ ! -r "$1/pid" ]] || pid="$(cat "$1/pid" 2>/dev/null || true)"
 	case "${pid}" in
-	"" | *[!0-9]*) return 1 ;;
+	"" | *[!0-9]*)
+		[[ -n "$(find "$1" -maxdepth 0 -mmin "+$2" 2>/dev/null)" ]]
+		return
+		;;
 	esac
-	! kill -0 "${pid}" 2>/dev/null
+	# A pid file of before 4.1.0 holds the process id alone.
+	if [[ (-z "${host}" || "${host}" == "${HOSTNAME:-}") && (-z "${kind}" || "${kind}" == "${OSTYPE:-}") ]] &&
+		! answer="$(kill -0 "${pid}" 2>&1)"; then
+		case "${answer}" in
+		*"No such process"*) return 0 ;;
+		esac
+	fi
+	[[ -n "$(find "$1" -maxdepth 0 -mmin +1440 2>/dev/null)" ]]
+}
+
+# sgf_work_dir_owner : the line a run writes into the file "pid" of its
+# work directory (sgf_left_behind). Bash variables only.
+sgf_work_dir_owner() {
+	printf '%s %s %s\n' "$$" "${HOSTNAME:-}" "${OSTYPE:-}"
 }
 
 # sgf_sweep_left_behind <git dir> <prefix> <minutes> : removes each
@@ -1425,9 +1448,10 @@ sgf_sweep_left_behind() {
 	return "${status}"
 }
 
-# sgf_sweep_work_dirs <git dir> : both kinds. A merge of one file never
-# takes an hour. A re-key of many files with a key service may, and what
-# it leaves is ciphertext: a day.
+# sgf_sweep_work_dirs <git dir> : both kinds. The limit for a directory
+# without a process id: a merge of one file never takes an hour to start;
+# a re-key of before 4.1.0 wrote no process id, it may run for more than
+# an hour, and what it leaves is ciphertext: a day.
 sgf_sweep_work_dirs() {
 	local status=0
 	sgf_sweep_left_behind "$1" sops-merge 60 || status=1
