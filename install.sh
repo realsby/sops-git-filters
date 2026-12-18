@@ -563,16 +563,20 @@ while IFS= read -r -d '' record; do
 			continue
 		fi
 		# The plaintext goes into a new file, which then takes the place
-		# of the working copy (a rename in the same directory). Not into
-		# the working copy: that one has the umask's mode of the checkout
-		# (0644 on a default workstation), and a chmod would not stop a
-		# reader who opened it before. mktemp creates the new file with
-		# mode 0600, which holds where the directory has a default ACL too
-		# (a umask does not); 0700 for a file tracked as executable. The
-		# hardening below then sets the final mode (SOPS_FILE_MODE). When
-		# a step fails (a directory you cannot write to), the working copy
-		# stays as it was, and the file is listed at the end.
-		if ! PLAIN_TMP="$(mktemp "${f%/*}/.sops-git-filters.XXXXXX")" ||
+		# of the working copy. Not into the working copy: that one has the
+		# umask's mode of the checkout (0644 on a default workstation), and
+		# a chmod would not stop a reader who opened it before. mktemp
+		# makes the new file with mode 0600, which holds where a directory
+		# has a default ACL too (a umask does not); 0700 for a file tracked
+		# as executable. It is made under the git directory (INSTALL_DIR,
+		# mode 0700), so that one left behind by a kill -9 is never staged.
+		# mv renames it over the working copy; on another file system it
+		# removes the working copy first and copies (POSIX), which gives a
+		# new file too. The hardening below then sets the final mode
+		# (SOPS_FILE_MODE). When a step fails (a directory you cannot
+		# write to), the working copy stays as it was, and the file is
+		# listed at the end.
+		if ! PLAIN_TMP="$(mktemp "${INSTALL_DIR}/plaintext.XXXXXX")" ||
 			! printf '%s' "${SGF_CONTENT}" >"${PLAIN_TMP}" ||
 			{ [[ "${index_mode}" == "100755" ]] && ! chmod u+x "${PLAIN_TMP}"; } ||
 			! mv -f -- "${PLAIN_TMP}" "${f}"; then
@@ -1079,8 +1083,8 @@ if [[ -n "${NOT_REPLACED}" ]]; then
 		echo " NOT DECRYPTED: FILE NOT REPLACED"
 		echo "========================================================"
 		echo ""
-		echo " The plaintext goes into a new file of mode 0600 that takes the"
-		echo " place of the working copy. For these files that failed (the"
+		echo " The plaintext goes into a new file of mode 0600 that then takes"
+		echo " the place of the working copy. For these files that failed (the"
 		echo " message is above: a directory you cannot write to, say); their"
 		echo " working copy still holds the ciphertext git holds:"
 		echo ""

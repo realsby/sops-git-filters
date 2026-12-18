@@ -397,6 +397,7 @@ test_install_writes_the_plaintext_into_a_new_file() {
 	assert_mode run.secret "700" "mode of the executable secret"
 	assert_not_contains "${held}" "A=1" "what a reader who opened .env before sees"
 	assert_eq "$(git status --porcelain)" " M ${TOOL}/harden-permissions.sh" "git status (the stand-in only)"
+	assert_eq "$(find "$(installed_dir)" -name 'plaintext.*')" "" "new files left under the git directory"
 }
 
 # The new file cannot take the place of the working copy (a directory
@@ -429,6 +430,7 @@ STUB
 	assert_eq "$(cat b.secret)" "B=2" "working copy of b.secret"
 	assert_eq "$(git status --porcelain -- .env)" "" "git status of .env"
 	assert_eq "$(git status --porcelain --untracked-files=all)" "" "git status (no new file left behind)"
+	assert_eq "$(find "$(installed_dir)" -name 'plaintext.*')" "" "new files left under the git directory"
 }
 
 # With no SOPS-managed file yet, install.sh suggests a line for
