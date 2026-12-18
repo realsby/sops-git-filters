@@ -164,11 +164,15 @@ pgp_setup() {
 	PGP_FP_B="$(pgp_new_key b)"
 }
 
+# Where /run/user exists (Linux), gpg puts the sockets of a home there,
+# in a directory of their own: --remove-socketdir removes it, and
+# leaves a socket directory that is the home alone.
 pgp_cleanup() {
 	local home
 	for home in "${PGP_ROOT}"/*; do
 		[[ -d "${home}" ]] || continue
 		GNUPGHOME="${home}" gpgconf --kill all >/dev/null 2>&1 || true
+		GNUPGHOME="${home}" gpgconf --remove-socketdir >/dev/null 2>&1 || true
 	done
 	rm -rf "${PGP_ROOT}"
 }
