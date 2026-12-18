@@ -145,6 +145,96 @@ jobs:
           git cat-file blob HEAD:.env | grep -q 'ENC\[AES256_GCM,'
           "${tool}/encryption-guard.sh"
 
+  # The action of action.yml, from this checkout (uses: ./), the way a
+  # consuming repository runs it after actions/checkout. In a clone of a
+  # repository whose secret the clean filter encrypted, it must pass;
+  # after a plaintext secret was committed there without the filters, the
+  # same step on the same clone must fail. Not a required check.
+  action:
+    name: guard action (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    env:
+      SOPS_VERSION: "3.13.3"
+      # The throwaway repositories commit as this.
+      GIT_AUTHOR_NAME: ci
+      GIT_AUTHOR_EMAIL: ci@example.invalid
+      GIT_COMMITTER_NAME: ci
+      GIT_COMMITTER_EMAIL: ci@example.invalid
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download sops, age and prek (SHA-256 verified)
+        run: |
+          temp="${RUNNER_TEMP}"
+          # Windows: the runner gives a Windows path, Git Bash runs the step.
+          if command -v cygpath >/dev/null 2>&1; then
+            temp="$(cygpath -u "${temp}")"
+          fi
+          tests/ci-install-tools.sh "${SOPS_VERSION}" "${temp}/tools"
+      - name: Make a repository with an encrypted secret, and a clone of it
+        run: |
+          tool="${PWD}"
+          temp="${RUNNER_TEMP}"
+          if command -v cygpath >/dev/null 2>&1; then
+            temp="$(cygpath -u "${temp}")"
+          fi
+          export PATH="${temp}/tools:${PATH}"
+          export SOPS_AGE_KEY_FILE="${temp}/age-key.txt"
+          age-keygen -pq=false -o "${SOPS_AGE_KEY_FILE}" 2>/dev/null
+
+          git init -q "${temp}/encrypted"
+          cd "${temp}/encrypted"
+          printf 'creation_rules:\n  - age: %s\n' "$(age-keygen -y "${SOPS_AGE_KEY_FILE}")" >.sops.yaml
+          cp "${tool}/examples/gitattributes" .gitattributes
+          "${tool}/install.sh"
+          printf 'TOKEN=not-a-real-secret\n' >.env
+          git add .sops.yaml .gitattributes .env
+          git commit -q -m "an encrypted secret"
+          git cat-file blob HEAD:.env | grep -q 'ENC\[AES256_GCM,'
+
+          # A clone where install.sh never ran, as a teammate's.
+          git clone -q "${temp}/encrypted" "${temp}/clone"
+      - name: The action passes the clone with the encrypted secret
+        uses: ./
+        with:
+          working-directory: ${{ runner.temp }}/clone
+      - name: Commit a plaintext secret in the clone, without the filters
+        run: |
+          clone="${RUNNER_TEMP}/clone"
+          if command -v cygpath >/dev/null 2>&1; then
+            clone="$(cygpath -u "${clone}")"
+          fi
+          cd "${clone}"
+          # No filter is configured here: git add stores plaintext.
+          printf 'TOKEN=not-a-real-secret\n' >prod.env
+          git add prod.env
+          git commit -q -m "a plaintext secret"
+          git cat-file blob HEAD:prod.env | grep -qx 'TOKEN=not-a-real-secret'
+      - name: The action fails the same clone now
+        id: plaintext
+        continue-on-error: true
+        uses: ./
+        with:
+          working-directory: ${{ runner.temp }}/clone
+      - name: Check that the step above failed
+        env:
+          OUTCOME: ${{ steps.plaintext.outcome }}
+        run: |
+          if [[ "${OUTCOME}" != failure ]]; then
+            echo "::error::the action let a plaintext secret through (outcome: ${OUTCOME})"
+            exit 1
+          fi
+      # This checkout has no SOPS-managed file: the guard has nothing to
+      # block, and the step shows that the default directory is found.
+      - name: The action passes the workspace by default
+        uses: ./
+
   # Git for Windows: the scripts run in its bash (MSYS2), git and sops
   # are Windows programs. Not a required check.
   windows:

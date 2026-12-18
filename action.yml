@@ -1,0 +1,45 @@
+# A GitHub Action that runs the encryption guard in CI (README, "The
+# guard in CI"):
+#
+#   - uses: actions/checkout@<commit>
+#     with:
+#       persist-credentials: false
+#   - uses: realsby/sops-git-filters@<tag or commit>
+#
+# It runs encryption-guard.sh of the ref the caller pins on the
+# repository the caller checked out. It needs bash, git and awk: no
+# keys, no sops and no submodule. The step fails when the guard blocks,
+# as it would block a commit, and when the guard cannot finish its check.
+#
+# A public interface: the name of the action, its input and what a
+# failed step means stay the same within a major version.
+
+name: sops-git-filters encryption guard
+description: Fails when a file that .gitattributes marks filter=sops is not an encrypted SOPS document. Needs no keys.
+author: realsby
+
+inputs:
+  working-directory:
+    description: >-
+      A directory of the repository to check, relative to the workspace or
+      absolute. The default is the workspace, where actions/checkout puts
+      the repository when it has no `path`.
+    required: false
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: Check the SOPS-managed files of the index
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        tool="${GITHUB_ACTION_PATH}"
+        # On Windows the runner gives a Windows path, and Git Bash runs
+        # the script.
+        if command -v cygpath >/dev/null 2>&1; then
+          tool="$(cygpath -u "${tool}")"
+        fi
+        # Through bash: the script need not keep its execute bit in the
+        # copy of the action the runner downloads.
+        bash "${tool}/encryption-guard.sh"
