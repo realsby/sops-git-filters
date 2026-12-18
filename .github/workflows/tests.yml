@@ -146,7 +146,8 @@ jobs:
           "${tool}/encryption-guard.sh"
 
   # Git for Windows: the scripts run in its bash (MSYS2), git and sops
-  # are Windows programs. Not a required check.
+  # are Windows programs. A required check: its job names are in the
+  # ruleset of main.
   windows:
     name: tests (windows-latest, Git Bash, sops 3.13.3, ${{ matrix.keys }})
     runs-on: windows-latest
@@ -212,8 +213,8 @@ jobs:
           tests/run.sh
 
   # Alpine, where awk, sed, grep, find and the rest are busybox: the
-  # scripts must not need GNU tools, nor the awk of macOS. Not a
-  # required check.
+  # scripts must not need GNU tools, nor the awk of macOS. A required
+  # check: its job names are in the ruleset of main.
   busybox:
     name: tests (Alpine 3.24, busybox awk, ${{ matrix.keys }})
     runs-on: ubuntu-24.04
@@ -258,7 +259,8 @@ jobs:
             '
 
   # git 2.18, the oldest git the README names, from the packages of
-  # Alpine 3.8 (with bash 4.4 and busybox 1.28). Not a required check.
+  # Alpine 3.8 (with bash 4.4 and busybox 1.28). Not a required check:
+  # the package repository of Alpine 3.8 can disappear.
   git-2-18:
     name: tests (git 2.18, Alpine 3.8, ${{ matrix.keys }})
     runs-on: ubuntu-24.04
