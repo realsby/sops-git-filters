@@ -99,29 +99,36 @@ esac
 # count: recipients A and B in one group (either key will do) are not
 # the same as A and B in two groups (both are needed).
 #
+# Those fields are left out only where sops writes them, not wherever
+# their name appears. The encryption context of an AWS KMS key is a map
+# of names the user chose, and a key policy can allow Decrypt with one
+# context and refuse it with another: an entry there named "enc" or
+# "created_at" is part of the access rule.
+#
 # Only metadata that sops stores in clear is read. Returns 1 when the
-# document does not have the layout sops writes (one field per line): the
-# caller then checks that file on its own.
+# document cannot be read that way: the caller then checks that file on
+# its own.
 access_of() {
 	case "$1" in
 	json)
-		awk '
-		/^[ \t]*"(enc|created_at|lastmodified)"[ \t]*:/ { next }
-		# The version of sops, X.Y.Z. Not the "version" of an Azure key,
-		# which belongs to the name of the key.
-		/^[ \t]*"version"[ \t]*:[ \t]*"[0-9]+\.[0-9]+\.[0-9]+"/ { next }
-		/^[ \t]*"(data|mac)"[ \t]*:/ { own_line++; next }
-		{ sub(/\r$/, ""); print }
-		END { if (own_line != 2) exit 1 }
-		'
+		# The parser that checked the document (lib.sh) knows where each
+		# field sits, however the document is laid out.
+		awk -v access=1 "${SGF_AWK_IS_TOKEN}${SGF_AWK_META}${SGF_AWK_JSON}"
 		;;
 	dotenv)
+		# The dotenv store writes the metadata flat. The data key and the
+		# time of a key entry are dropped:
+		#   sops_kms__list_0__map_enc
+		#   sops_key_groups__list_1__map_age__list_0__map_created_at
+		# A name in the encryption context of a kms entry is kept:
+		#   sops_kms__list_0__map_context__map_enc
 		awk '
 		/^sops_/ {
 			key = $0
 			sub(/=.*/, "", key)
 			if (key == "sops_mac") { mac++; next }
-			if (key == "sops_lastmodified" || key == "sops_version" || key ~ /__map_(enc|created_at)$/) next
+			if (key == "sops_lastmodified" || key == "sops_version") next
+			if (key ~ /^sops_(key_groups__list_[0-9]+__map_)?[a-z_]+__list_[0-9]+__map_(enc|created_at)$/) next
 			sub(/\r$/, "")
 			print
 		}

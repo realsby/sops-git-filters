@@ -447,17 +447,39 @@ function shown(k) {
 #
 # With -v explain=1 it prints the reason for a refusal (a few words,
 # no content of the document) instead of the kind.
+#
+# With -v access=1 it prints instead what decides who can decrypt the
+# document (preflight.sh): the nesting, and every value of the metadata
+# but those that differ from file to file by nature (own_field). Two
+# documents with the same output need the same keys, however they are
+# laid out.
 # shellcheck disable=SC2016  # $0 and friends belong to awk
 SGF_AWK_JSON='
 function fail(msg) { if (!failed) { failed = 1; why = msg } }
+
+# The fields that differ from file to file by nature: the data, the MAC,
+# the time stamps, the encrypted data key of an entry, and the version of
+# sops, which says nothing about who can read the file. Only where sops
+# writes them: in the encryption context of a kms entry, "enc" is a name
+# the user chose.
+function own_field(kind, k) {
+	if (kind == "doc") return k == "data"
+	if (kind == "meta") return k == "mac" || k == "lastmodified" || k == "version"
+	if (kind == "entry") return k == "enc" || k == "created_at"
+	return 0
+}
 
 # The stack. Kinds: doc, meta, list (of key entries), entry, ctx (the kms
 # encryption context), groups (key_groups), group. A list and its entries
 # also carry the kind of key they hold (kms, age, ...). States of an
 # object: k0 key or end, k key, c colon, v value, e comma or end. Of a
 # list: v0 value or end, v value, e comma or end.
-function push(kind, st, type) { depth++; K[depth] = kind; St[depth] = st; Type[depth] = type; Fid[depth] = ++fid }
+function push(kind, st, type) {
+	if (access) print kind " " type
+	depth++; K[depth] = kind; St[depth] = st; Type[depth] = type; Fid[depth] = ++fid
+}
 function pop() {
+	if (access) print "end"
 	depth--
 	if (depth == 0) done = 1
 	else St[depth] = "e"
@@ -514,6 +536,7 @@ function on_string(s,    kind, st, k) {
 	} else if (kind == "entry" && keys) {
 		F[k] = s
 	}
+	if (access && !own_field(kind, k)) print "\"" k "\": \"" s "\""
 	St[depth] = "e"
 }
 
@@ -531,6 +554,7 @@ function on_scalar(t,    kind, k) {
 			fail("a value of the wrong kind" shown(k)); return
 		}
 	}
+	if (access && !own_field(kind, k)) print "\"" k "\": " t
 	St[depth] = "e"
 }
 
@@ -599,7 +623,7 @@ function outside(s,    c) {
 		else if (c == ":") on_colon()
 		else if (c == ",") on_comma()
 		else if (match(s, /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?/)) {
-			on_scalar("number")
+			on_scalar(substr(s, 1, RLENGTH))
 			s = substr(s, RLENGTH + 1)
 			continue
 		} else if (match(s, /^(true|false|null)/)) {
@@ -657,7 +681,7 @@ END {
 		if (explain) print why
 		exit 1
 	}
-	if (!explain && !keys) print datakind
+	if (!explain && !keys && !access) print datakind
 }
 '
 
