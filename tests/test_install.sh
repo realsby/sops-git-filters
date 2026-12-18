@@ -396,12 +396,13 @@ test_install_writes_the_plaintext_into_a_new_file() {
 	assert_mode .env "600" "mode of .env"
 	assert_mode run.secret "700" "mode of the executable secret"
 	assert_not_contains "${held}" "A=1" "what a reader who opened .env before sees"
-	assert_eq "$(git status --porcelain -- .env run.secret)" "" "git status"
+	assert_eq "$(git status --porcelain)" " M ${TOOL}/harden-permissions.sh" "git status (the stand-in only)"
 }
 
 # The new file cannot take the place of the working copy (a directory
-# you cannot write to): the file keeps the ciphertext and is listed. A
-# stand-in rm refuses to remove .env.
+# you cannot write to): the working copy keeps the ciphertext, the new
+# file is gone, and the file is listed. A stand-in mv refuses to move a
+# file onto .env.
 test_install_leaves_the_ciphertext_when_it_cannot_replace_the_file() {
 	new_repo origin
 	printf 'A=1\n' >.env
@@ -411,22 +412,23 @@ test_install_leaves_the_ciphertext_when_it_cannot_replace_the_file() {
 	cd ..
 
 	fresh_clone origin clone
-	stub ../bin rm <<'STUB'
+	stub ../bin mv <<'STUB'
 if [[ "${!#}" == */.env ]]; then
-	echo "rm: simulated failure" >&2
+	echo "mv: simulated failure" >&2
 	exit 1
 fi
 exec "${REAL}" "$@"
 STUB
 	run env PATH="${PWD}/../bin:${PATH}" "${TOOL}/install.sh"
 	assert_eq "${RC}" "3" "install.sh exit status"
-	assert_contains "${OUT}" "rm: simulated failure" "the message of rm"
+	assert_contains "${OUT}" "mv: simulated failure" "the message of mv"
 	assert_contains "${OUT}" "NOT DECRYPTED: FILE NOT REPLACED" "install.sh report"
 	assert_contains "${OUT}" "   - .env" "install.sh report"
 	assert_not_contains "${OUT}" "   - b.secret" "install.sh report"
 	assert_contains "$(cat .env)" "ENC[AES256_GCM,data:" "working copy of .env"
 	assert_eq "$(cat b.secret)" "B=2" "working copy of b.secret"
 	assert_eq "$(git status --porcelain -- .env)" "" "git status of .env"
+	assert_eq "$(git status --porcelain --untracked-files=all)" "" "git status (no new file left behind)"
 }
 
 # With no SOPS-managed file yet, install.sh suggests a line for

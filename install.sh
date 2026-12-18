@@ -440,6 +440,11 @@ fi
 # loop.
 LISTED=0
 NOT_REPLACED=""
+# The new file that holds a plaintext until it takes its working copy's
+# place (see below). Removed when this script ends or is stopped before.
+PLAIN_TMP=""
+trap '[[ -z "${PLAIN_TMP}" ]] || rm -f -- "${PLAIN_TMP}"' EXIT
+trap 'exit 1' HUP INT TERM
 FOUND_ANY=0
 PLAINTEXT_IN_GIT=""
 OTHER_FORMAT_IN_GIT=""
@@ -557,23 +562,26 @@ while IFS= read -r -d '' record; do
 			HOLDS_NUL_BYTES="${HOLDS_NUL_BYTES}   - ${path}"$'\n'
 			continue
 		fi
-		# The plaintext goes into a new file that takes the place of the
-		# working copy, not into the working copy: that one has the
-		# umask's mode of the checkout (0644 on a default workstation),
-		# and a chmod would not stop a reader who opened it before. The
-		# new file is created with mode 0600 (umask 077; set -C: only if
-		# nothing is there), 0700 for a file tracked as executable. The
+		# The plaintext goes into a new file, which then takes the place
+		# of the working copy (a rename in the same directory). Not into
+		# the working copy: that one has the umask's mode of the checkout
+		# (0644 on a default workstation), and a chmod would not stop a
+		# reader who opened it before. mktemp creates the new file with
+		# mode 0600, which holds where the directory has a default ACL too
+		# (a umask does not); 0700 for a file tracked as executable. The
 		# hardening below then sets the final mode (SOPS_FILE_MODE). When
-		# that fails (a directory you cannot write to), the ciphertext git
-		# holds goes back in its place, and the file is listed at the end.
-		if ! rm -f -- "${f}" ||
-			! (umask 077 && set -C && printf '%s' "${SGF_CONTENT}" >"${f}") ||
-			{ [[ "${index_mode}" == "100755" ]] && ! chmod u+x "${f}"; }; then
-			rm -f -- "${f}" 2>/dev/null || true
-			git -C "${TARGET_ROOT}" cat-file blob "${index_sha}" >"${f}" 2>/dev/null || true
+		# a step fails (a directory you cannot write to), the working copy
+		# stays as it was, and the file is listed at the end.
+		if ! PLAIN_TMP="$(mktemp "${f%/*}/.sops-git-filters.XXXXXX")" ||
+			! printf '%s' "${SGF_CONTENT}" >"${PLAIN_TMP}" ||
+			{ [[ "${index_mode}" == "100755" ]] && ! chmod u+x "${PLAIN_TMP}"; } ||
+			! mv -f -- "${PLAIN_TMP}" "${f}"; then
+			[[ -z "${PLAIN_TMP}" ]] || rm -f -- "${PLAIN_TMP}"
+			PLAIN_TMP=""
 			NOT_REPLACED="${NOT_REPLACED}   - ${path}"$'\n'
 			continue
 		fi
+		PLAIN_TMP=""
 		# The write above bypassed git, so the index's cached stat still
 		# describes the ciphertext checkout, and git flags size deltas
 		# as "modified" without consulting filters. update-index re-runs
@@ -1073,8 +1081,8 @@ if [[ -n "${NOT_REPLACED}" ]]; then
 		echo ""
 		echo " The plaintext goes into a new file of mode 0600 that takes the"
 		echo " place of the working copy. For these files that failed (the"
-		echo " message is above: a directory you cannot write to, say), and"
-		echo " they hold the ciphertext git holds:"
+		echo " message is above: a directory you cannot write to, say); their"
+		echo " working copy still holds the ciphertext git holds:"
 		echo ""
 		printf '%s' "${NOT_REPLACED}"
 		echo ""
