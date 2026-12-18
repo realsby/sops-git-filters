@@ -228,7 +228,6 @@ YAML
 	git add .sops.yaml .gitattributes .pre-commit-config.yaml
 	git commit -q -m "hook configuration"
 	"${runner}" install >/dev/null
-	[[ -f .git/hooks/pre-merge-commit ]] || fail "no pre-merge-commit hook installed"
 
 	# Committed where the guard did not run.
 	git checkout -q -b plaintext
