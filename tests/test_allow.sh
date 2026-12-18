@@ -223,7 +223,15 @@ test_allow_doc_services_names_what_it_cannot_compare() {
 
 	# dotenv: the value as it stands, a CR at its end included.
 	assert_eq "$(printf 'sops_kms__list_0__map_arn=%s\\nx\n' "${KMS_ARN}" | sgf_doc_services dotenv)" "? kms" "a dotenv arn with an escaped newline"
-	assert_eq "$(printf 'sops_kms__list_0__map_arn=%s\r\n' "${KMS_ARN}" | sgf_doc_services dotenv)" "? kms" "a dotenv arn with a CR"
+	# A CR: not every awk shows it to its program (the one of Git for
+	# Windows drops it before an LF), so bash marks it first (sgf_services).
+	assert_eq "$(sgf_services dotenv "$(printf 'sops_kms__list_0__map_arn=%s\r\nsops_mac=%s\r\n' "${KMS_ARN}" "${ENC}")")" "? kms" "a dotenv arn with a CR"
+	assert_eq "$(sgf_services dotenv "$(printf 'sops_kms__list_0__map_arn\r=%s\n' "${KMS_ARN}")")" "? metadata" "a dotenv key with a CR"
+	assert_eq "$(sgf_services dotenv "$(printf 'sops_age__list_0__map_recipient=age1qqqq\r\nsops_mac=%s\r\n' "${ENC}")")" "" "a dotenv document with age keys and CR LF line ends"
+	# In json a CR between two values is white space, for sops too.
+	local lf=$'\n' crlf=$'\r\n'
+	doc="$(foreign_doc kms)"
+	assert_eq "$(sgf_services json "${doc//${lf}/${crlf}}")" "$(service_line kms)" "a json document with CR LF line ends"
 	assert_eq "$(printf 'sops_kms__list_0__map_role=%s\n' "${KMS_ROLE}" | sgf_doc_services dotenv)" "? kms" "a dotenv kms entry with a role and no arn"
 	# sops_ lines that sops does not write as they stand.
 	local line
@@ -234,6 +242,42 @@ test_allow_doc_services_names_what_it_cannot_compare() {
 		"sops_kms__map_arn=${KMS_ARN}" "sops___map_kms__list_0__map_arn=${KMS_ARN}" "sops_anything=${ENC}" "sops_kms__list_0__map_arn"; do
 		assert_eq "$(printf 'sops_mac=%s\n%s\n' "${ENC}" "${line}" | sgf_doc_services dotenv)" "? metadata" "the dotenv line [${line}]"
 	done
+	# The form of an ARN. sops finds the region with a pattern that takes
+	# everything up to the last ":<digits>:key/": in the first name its
+	# region is "eu-central-1:111111111111:@127.0.0.1:9/x", and a value of
+	# the list that ends in "*" after the account would allow that name.
+	local arn
+	for arn in 'arn:aws:kms:eu-central-1:111111111111:@127.0.0.1:9/x:1:key/k' 'arn:aws:kms:eu-central-1:111111111111:key/a:b' \
+		'arn:aws:kms::111111111111:key/a' 'arn:aws:kms:eu-central-1:account:key/a' 'arn:aws:kms:EU-central-1:111111111111:key/a' \
+		'arn:aws:iam::111111111111:role/sops' 'aws:kms:eu-central-1:111111111111:key/a' 'arn:aws:kms:eu-central-1:111111111111:key/'; do
+		assert_eq "$(printf 'sops_kms__list_0__map_arn=%s\n' "${arn}" | sgf_doc_services dotenv)" "? kms" "the dotenv arn [${arn}]"
+		assert_eq "$(sops_doc '"kms": [{"arn": "'"${arn}"'", "enc": "x"}], "mac": "'"${ENC}"'", "version": "3.13.3"' | sgf_doc_services json)" "? kms" "the json arn [${arn}]"
+	done
+	for arn in 'arn:aws:kms:eu-central-1:111111111111:alias/prod_1/eu' 'arn:aws-us-gov:kms:us-gov-west-1:111111111111:key/mrk-0123456789abcdef' 'arn:aws-cn:kms:cn-north-1:111111111111:key/a'; do
+		assert_eq "$(printf 'sops_kms__list_0__map_arn=%s\n' "${arn}" | sgf_doc_services dotenv)" "kms ${arn}" "the dotenv arn [${arn}]"
+	done
+	for arn in 'arn:aws:iam:eu-central-1:111111111111:role/sops' 'arn:aws:sts::111111111111:assumed-role/sops/x' 'arn:aws:iam::111111111111:user/sops' 'sops'; do
+		assert_eq "$(printf 'sops_kms__list_0__map_arn=%s\nsops_kms__list_0__map_role=%s\n' "${KMS_ARN}" "${arn}" | sgf_doc_services dotenv)" "? kms" "the role [${arn}]"
+	done
+	assert_eq "$(printf 'sops_kms__list_0__map_arn=%s\nsops_kms__list_0__map_role=%s\n' "${KMS_ARN}" 'arn:aws:iam::111111111111:role/path/My.Role+a=b,c@d_e-f' | sgf_doc_services dotenv)" \
+		"kms ${KMS_ARN} arn:aws:iam::111111111111:role/path/My.Role+a=b,c@d_e-f" "a role with a path"
+
+	# A control character: sops writes none, and what an awk does with one
+	# (the end of the file, say) is not known for every awk. Looked for in
+	# bash, before awk reads anything.
+	local oct
+	# shellcheck disable=SC2059  # the format is the escape of one byte
+	for oct in 001 010 013 014 016 032 033 037 177; do
+		assert_eq "$(sgf_services dotenv "$(printf "A=%s\nsops_mac=%s\n\\${oct}\n%s" "${ENC}" "${ENC}" "$(key_lines hc_vault)")")" "? bytes" "a dotenv document with the byte ${oct}"
+		assert_eq "$(sgf_services json "$(printf "\\${oct}")$(foreign_doc hc_vault)")" "? bytes" "a json document with the byte ${oct}"
+	done
+	# Tab, and bytes above 127 (a name in UTF-8 in a KMS context), are none.
+	local high
+	high="$(printf '\303\266')"
+	doc="$(foreign_doc kms_role)"
+	assert_eq "$(sgf_services json "${doc/prod/pr${high}d}")" "$(service_line kms_role)" "a json document with a byte above 127"
+	assert_eq "$(sgf_services dotenv "$(printf 'A\tB=%s\n%s' "${ENC}" "$(key_lines gcp_kms)")")" "$(service_line gcp_kms)" "a dotenv document with a tab"
+
 	# The same key twice: sops 3.12 reads the last one, 3.13 fails.
 	assert_eq "$(printf 'sops_kms__list_0__map_arn=%s\nsops_kms__list_0__map_arn=%s\n' "${KMS_ARN}" "${OTHER_KMS_ARN}" | sgf_doc_services dotenv)" \
 		$'? metadata\n'"kms ${KMS_ARN}" "a dotenv key that appears twice"
@@ -286,6 +330,12 @@ test_allow_matching_rules() {
 	allowed "kms ${OTHER_KMS_ARN}"
 	refused "kms ${KMS_ARN} ${KMS_ROLE}"
 	refused "hc_vault ${VAULT}"
+
+	# A name that sops reads another way than its fields say never gets as
+	# far as the list: with the value above it would match.
+	SGF_ALLOW='kms arn:aws:kms:eu-central-1:111111111111:*'
+	assert_eq "$(sgf_services_refused dotenv 'sops_kms__list_0__map_arn=arn:aws:kms:eu-central-1:111111111111:@127.0.0.1:9/x:1:key/k' || true)" "? kms" "an ARN with a second account field"
+	assert_eq "$(sgf_services_refused dotenv "sops_kms__list_0__map_arn=${KMS_ARN}" || true)" "" "an ARN of that account"
 
 	# A role: only a value that names it, and that value allows no entry
 	# without a role.
@@ -343,14 +393,14 @@ test_allow_load_reads_the_setting() {
 	doc="$(foreign_doc hc_vault)"
 	sgf_allow_load
 	assert_eq "${SGF_ALLOW_ANY}" "" "any, with the list of install.sh"
-	assert_eq "$(printf '%s\n' "${doc}" | sgf_services_refused json || true)" "hc_vault ${VAULT}" "what is refused"
+	assert_eq "$(sgf_services_refused json "${doc}" || true)" "hc_vault ${VAULT}" "what is refused"
 	assert_eq "${SOPS_HC_VAULT_ALLOWLIST}" "none" "the Vault addresses sops is held to"
 
 	# A value in the user's own config counts for every clone.
 	git config --global --add "${ALLOW_KEY}" "hc_vault ${VAULT}"
 	sgf_allow_load
 	git config --global --unset-all "${ALLOW_KEY}"
-	assert_eq "$(printf '%s\n' "${doc}" | sgf_services_refused json || true)" "" "what is refused, with the address in the user's config"
+	assert_eq "$(sgf_services_refused json "${doc}" || true)" "" "what is refused, with the address in the user's config"
 	assert_eq "${SOPS_HC_VAULT_ALLOWLIST}" "${VAULT}" "the Vault addresses sops is held to"
 
 	set_list "hc_vault https://a.invalid" "kms ${KMS_ARN}" "hc_vault https://b.invalid:8200"
@@ -363,18 +413,35 @@ test_allow_load_reads_the_setting() {
 	sgf_allow_load
 	assert_eq "${SGF_ALLOW_ANY}" "1" "any"
 	assert_eq "${SOPS_HC_VAULT_ALLOWLIST}" "mine" "the variable of the caller"
-	is sgf_services_refused json <<<"${doc}"
-	is sgf_services_refused json <<<'not a document'
+	is sgf_services_refused json "${doc}"
+	is sgf_services_refused json 'not a document'
+	is sgf_blob_services_refused json 0000000000000000000000000000000000000000
 
 	# No list at all: as "none".
 	set_list
 	sgf_allow_load
 	assert_eq "${SGF_ALLOW}" "" "no list"
-	assert_eq "$(printf '%s\n' "${doc}" | sgf_services_refused json || true)" "hc_vault ${VAULT}" "what is refused without a list"
+	assert_eq "$(sgf_services_refused json "${doc}" || true)" "hc_vault ${VAULT}" "what is refused without a list"
 	# json that is not a SOPS document: status 2, sops must not start.
 	local rc=0
-	sgf_services_refused json <<<'A=1' || rc=$?
+	sgf_services_refused json 'A=1' || rc=$?
 	assert_eq "${rc}" "2" "status for json that is not a SOPS document"
+	# A blob: the same answers, and status 2 for one that cannot be read.
+	local oid
+	oid="$(printf '%s\n' "${doc}" | git hash-object -w --stdin)"
+	assert_eq "$(sgf_blob_services_refused json "${oid}" || true)" "hc_vault ${VAULT}" "what is refused of a blob"
+	rc=0
+	sgf_blob_services_refused json 0000000000000000000000000000000000000000 || rc=$?
+	assert_eq "${rc}" "2" "status for a blob that is not there"
+
+	# sops reads the words "all" and "none" in its variable as settings: a
+	# value of the list that is no address is not handed over.
+	set_list "hc_vault all" "hc_vault none" "hc_vault https://a.invalid" "hc_vault a.invalid"
+	sgf_allow_load
+	assert_eq "${SOPS_HC_VAULT_ALLOWLIST}" "https://a.invalid" "the Vault addresses sops is held to, of a list with words"
+	set_list "hc_vault all"
+	sgf_allow_load
+	assert_eq "${SOPS_HC_VAULT_ALLOWLIST}" "none" "the Vault addresses sops is held to, of a list with the word all"
 }
 
 # ── The smudge filter ────
@@ -422,6 +489,15 @@ test_allow_smudge_starts_sops_only_for_what_the_list_allows() {
 	assert_contains "${OUT}" "a kms entry whose name cannot be compared" "the smudge filter"
 	assert_not_contains "${OUT}" "git config --local --add" "no line to paste"
 	sops_was_not_started "a name that cannot be compared"
+
+	# A control character (here Ctrl-Z, the end of a file for some programs
+	# on Windows) before the entry: refused whatever the list holds.
+	set_list none "$(service_line hc_vault)"
+	without_sops "${smudge}" dotenv x.secret <<<"$(printf 'A=%s\nsops_age__list_0__map_recipient=age1qqqq\nsops_mac=%s\nsops_version=3.13.3\n\032\n%s' "${ENC}" "${ENC}" "$(key_lines gcp_kms)")"
+	assert_eq "${RC}" "1" "smudge filter exit status, a control character"
+	assert_contains "${OUT}" "control characters, which sops never writes" "the smudge filter"
+	sops_was_not_started "a control character"
+	set_list "$(service_line kms)"
 
 	# What is no SOPS document in the json format names keys that cannot
 	# be read: sops is not started on it either.
@@ -718,6 +794,75 @@ test_allow_install_writes_the_list_once() {
 	assert_eq "$(the_list)" "kms ${KMS_ARN}"$'\n'"kms ${KMS_ARN} ${KMS_ROLE}" "the list, written again"
 }
 
+# A list that git reads from anywhere is a list: with one in the user's
+# own config, or given for the run, install.sh writes none into the
+# clone, and what the clone tracks is held to that list at once.
+test_allow_install_keeps_a_list_set_outside_the_clone() {
+	new_repo origin
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	foreign_doc hc_vault | commit_blob v.secret "a file that names a Vault"
+	cd ..
+
+	fresh_clone origin clone
+	watching_sops
+	git config --global "${ALLOW_KEY}" none
+	watched "${TOOL}/install.sh"
+	git config --global --unset-all "${ALLOW_KEY}"
+	assert_eq "${RC}" "3" "install.sh exit status with a list in the user's config"
+	assert_not_contains "${OUT}" "Key services:" "install.sh writes no list"
+	assert_eq "$(the_list)" "" "the list in .git/config"
+	assert_contains "${OUT}" " KEY SERVICES THIS CLONE DOES NOT ALLOW" "install.sh lists the file"
+	assert_contains "${OUT}" "   - v.secret"$'\n' "the file"
+	assert_not_contains "$(cat ../sops-started)" "v.secret" "sops was started for v.secret"
+	assert_eq "$(cat .env)" "A=1" ".env was decrypted"
+	cd ..
+
+	# Given for this run only, as `git -c` gives a setting.
+	fresh_clone origin clone2
+	: >../sops-started
+	run env_with_config "${ALLOW_KEY}" none env SGF_SOPS_STARTED="${PWD}/../sops-started" PATH="${PWD}/../watching-sops:${PATH}" "${TOOL}/install.sh"
+	assert_eq "${RC}" "3" "install.sh exit status with a list given for the run"
+	assert_not_contains "${OUT}" "Key services:" "install.sh writes no list"
+	assert_eq "$(the_list)" "" "the list in .git/config"
+	assert_not_contains "$(cat ../sops-started)" "v.secret" "sops was started for v.secret"
+}
+
+# The first list comes from the commit that is checked out, not from the
+# index: what is staged, or the other side of a merge that is still in
+# progress, is nothing anyone has accepted yet.
+test_allow_install_takes_the_first_list_from_the_commit() {
+	local ours theirs staged
+	new_repo origin
+	printf 'A=1\n' >.env
+	printf 'B=1\n' >b.secret
+	git add .env b.secret
+	git commit -q -m "two secrets"
+	cd ..
+
+	fresh_clone origin clone
+	# Staged: a version of .env that names a Vault.
+	staged="$(foreign_doc hc_vault | git hash-object -w --stdin)"
+	git update-index --cacheinfo "100644,${staged},.env"
+	# Half merged: their version of b.secret (stage 3) names a KMS key.
+	ours="$(blob_id b.secret)"
+	theirs="$(foreign_doc kms | git hash-object -w --stdin)"
+	printf '0 0000000000000000000000000000000000000000\tb.secret\n100644 %s 1\tb.secret\n100644 %s 2\tb.secret\n100644 %s 3\tb.secret\n' \
+		"${ours}" "${ours}" "${theirs}" | git update-index --index-info
+	assert_eq "$(git ls-files -u -- b.secret | wc -l | tr -d ' ')" "3" "stages of b.secret"
+
+	watching_sops
+	watched "${TOOL}/install.sh"
+	assert_contains "${OUT}" "Key services: this clone allows none from now on (${ALLOW_KEY} = none in .git/config)." "install.sh says what it allowed"
+	assert_eq "$(the_list)" "none" "the list"
+	# The staged version is held to it at once.
+	assert_eq "${RC}" "3" "install.sh exit status"
+	assert_contains "${OUT}" "   - .env"$'\n' "the staged file is listed"
+	assert_contains "${OUT}" "   hc_vault ${VAULT}"$'\n' "its key service"
+	assert_not_contains "$(cat ../sops-started)" "--filename-override .env" "sops was started for the staged .env"
+}
+
 # A clone that an install.sh before v5.0.0 set up has the filters and no
 # list. The first run of this install.sh gives it one, and what worked
 # goes on working.
@@ -840,7 +985,10 @@ test_allow_preflight_fails_without_starting_sops() {
 	set_list
 	without_sops "${TOOL}/preflight.sh"
 	assert_eq "${RC}" "1" "preflight.sh exit status without a list"
-	assert_contains "${OUT}" "This clone has no list yet (${ALLOW_KEY} is not set)." "preflight.sh without a list"
+	assert_contains "${OUT}" "This clone has no list yet (${ALLOW_KEY} is not set). install.sh writes one" "preflight.sh without a list"
+	# Not the line for one key service: a list of one value would keep
+	# install.sh from writing the whole one.
+	assert_not_contains "${OUT}" "git config --local --add" "preflight.sh without a list"
 	sops_was_not_started "no list"
 
 	# Allowed: sops is started (and the stand-in fails).

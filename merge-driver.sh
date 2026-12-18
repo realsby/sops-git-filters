@@ -152,7 +152,7 @@ decrypt_version() {
 		# Only with the key services this clone allows: their version is a
 		# blob of the branch being merged, and it names the service sops
 		# would ask.
-		if ! refused="$(printf '%s' "${content}" | sgf_services_refused "${STORE_FORMAT}")"; then
+		if ! refused="$(sgf_services_refused "${STORE_FORMAT}" "${content}")"; then
 			{
 				echo "sops merge driver: ${which} version of ${PATHNAME} names a key service that this clone does not allow:"
 				sgf_refusal "  " "${refused}"

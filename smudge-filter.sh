@@ -105,7 +105,7 @@ fi
 # services a clone may contact").
 sgf_allow_load
 refused_status=0
-REFUSED="$(printf '%s' "${BLOB}" | sgf_services_refused "${STORE_FORMAT}")" || refused_status=$?
+REFUSED="$(sgf_services_refused "${STORE_FORMAT}" "${BLOB}")" || refused_status=$?
 if [[ "${refused_status}" -eq 1 ]]; then
 	{
 		echo "sops smudge filter: ${FILENAME} names a key service that this clone does not allow:"

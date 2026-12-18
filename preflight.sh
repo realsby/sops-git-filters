@@ -210,7 +210,7 @@ while IFS= read -r -d '' record; do
 	# The filters start sops only for key services this clone allows, and
 	# so does this check: a file that names another one would stop a
 	# checkout as surely as a missing key.
-	if ! refused="$(git -C "${TARGET_ROOT}" cat-file blob "${sha}" | sgf_services_refused "${STORE_FORMAT}")"; then
+	if ! refused="$(sgf_blob_services_refused "${STORE_FORMAT}" "${sha}" "${TARGET_ROOT}")"; then
 		failed=$((failed + 1))
 		{
 			echo "preflight: ${path} names a key service that this clone does not allow:"

@@ -145,7 +145,7 @@ rekey_entry() {
 		elif ! sgf_blob_is_sops_doc "${STORE_FORMAT}" "${oid}"; then
 			echo "FAILED  ${path}: the stored version is not a SOPS document in the ${STORE_FORMAT} format (run install.sh for details)" >&2
 			failed=$((failed + 1))
-		elif ! refused="$(git cat-file blob "${oid}" | sgf_services_refused "${STORE_FORMAT}")"; then
+		elif ! refused="$(sgf_blob_services_refused "${STORE_FORMAT}" "${oid}")"; then
 			# sops updatekeys asks the key service the stored version names
 			# for the data key: only one this clone allows.
 			echo "FAILED  ${path}: the stored version names a key service that this clone does not allow:" >&2
@@ -171,7 +171,7 @@ rekey_entry() {
 		elif ! sgf_is_sops_doc "${STORE_FORMAT}" "$(cat "${copy}")"; then
 			echo "FAILED  ${path}: sops updatekeys returned something that is not a SOPS document" >&2
 			failed=$((failed + 1))
-		elif ! refused="$(sgf_services_refused "${STORE_FORMAT}" <"${copy}")"; then
+		elif ! refused="$(sgf_services_refused "${STORE_FORMAT}" "$(cat "${copy}")")"; then
 			# The new keys come from .sops.yaml, which no script here can
 			# read the way sops does: they are known only from the result.
 			# One that this clone would not decrypt is not staged.

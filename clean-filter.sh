@@ -246,7 +246,7 @@ if sgf_is_sops_doc "${STORE_FORMAT}" "${INPUT}"; then
 
 	# Such a copy can come from anywhere, and it names the key service sops
 	# would ask: only one this clone allows.
-	if ! REFUSED="$(printf '%s' "${INPUT}" | sgf_services_refused "${STORE_FORMAT}")"; then
+	if ! REFUSED="$(sgf_services_refused "${STORE_FORMAT}" "${INPUT}")"; then
 		{
 			echo "ERROR: ${FILENAME} is a SOPS document, but not the version git holds, and it names a key"
 			echo "       service that this clone does not allow. Refusing to decrypt it and to stage it:"
@@ -445,7 +445,7 @@ encrypt_input() {
 	# checkout of it would stop at the smudge filter, here and for every
 	# teammate, and a .sops.yaml that someone else changed must not pass
 	# unseen.
-	if ! refused="$(printf '%s' "${encrypted}" | sgf_services_refused "${STORE_FORMAT}")"; then
+	if ! refused="$(sgf_services_refused "${STORE_FORMAT}" "${encrypted}")"; then
 		{
 			echo "ERROR: .sops.yaml gives ${FILENAME} a key service that this clone does not allow. Refusing to stage it:"
 			sgf_refused_list "           " "${refused}"
@@ -623,7 +623,7 @@ replay_encryption() {
 	[[ "${header}" == "${CACHE_ANSWER} blob "* && "${header##* }" == "${#doc}" ]] || return 1
 	is_complete_doc "${doc}" || return 1
 	# The list may have changed since: a fresh encryption says so.
-	printf '%s' "${doc}" | sgf_services_refused "${STORE_FORMAT}" >/dev/null || return 1
+	sgf_services_refused "${STORE_FORMAT}" "${doc}" >/dev/null || return 1
 	echo "sops clean filter: $1, reusing its encryption of ${CACHE_AGE} s ago for ${FILENAME}" >&2
 	say_key_change "${doc}"
 	printf '%s' "${doc}"
@@ -717,7 +717,7 @@ KEYS_BEFORE_FORMAT=""
 # ── Decrypt the stored version to compare plaintext with plaintext ────
 # Only with the key services this clone allows: the stored version can be
 # the blob of a branch someone else wrote.
-if ! REFUSED="$(printf '%s' "${EXISTING_ENCRYPTED}" | sgf_services_refused "${STORE_FORMAT}")"; then
+if ! REFUSED="$(sgf_services_refused "${STORE_FORMAT}" "${EXISTING_ENCRYPTED}")"; then
 	{
 		echo "ERROR: the version of ${FILENAME} that git holds names a key service that this clone does not allow:"
 		sgf_refusal "       " "${REFUSED}"
