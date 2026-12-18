@@ -27,6 +27,7 @@ The tool is a few small bash scripts, with no daemon, no gpg and no key format o
 - [Storage formats: json vs dotenv](#storage-formats-json-vs-dotenv)
 - [Onboarding a teammate / a new machine](#onboarding-a-teammate--a-new-machine)
 - [The pre-commit guard](#the-pre-commit-guard)
+- [The guard in CI](#the-guard-in-ci)
 - [Merging secrets](#merging-secrets)
 - [Changing recipients (re-key)](#changing-recipients-re-key)
 - [When sops cannot decrypt: preflight and recovery](#when-sops-cannot-decrypt-preflight-and-recovery)
@@ -392,7 +393,7 @@ If step 3 ends with `STILL ENCRYPTED IN THE WORKING TREE` and exit status 3, `so
 - Takes time per SOPS-managed file, not per tracked file: git lists the index and its attributes, and only the managed entries are checked one by one. With 60,000 tracked files and 11 secrets a run takes about 0.4 s.
 - Fails closed: if it cannot list the index, read the attributes or read a blob, the commit is blocked.
 
-It does not stop a commit made with `--no-verify`, and git runs no pre-commit hook for a merge that needs no manual step. Run the same script in CI to cover those (it needs only a checkout, no keys).
+It does not stop a commit made with `--no-verify`, and git runs no pre-commit hook for a merge that needs no manual step. Run the same script in CI to cover those: see [The guard in CI](#the-guard-in-ci).
 
 To fix a file it reports: run `install.sh`, then `git add --renormalize -- <file>`, and rotate the secret if it was ever pushed.
 
@@ -411,6 +412,47 @@ With the [pre-commit framework](https://pre-commit.com), using the submodule pat
 ```
 
 Or as a plain git hook: `ln -s ../../utilities/sops-git-filters/encryption-guard.sh .git/hooks/pre-commit`. On Windows, `ln -s` in Git Bash copies the file unless symbolic links are turned on, and the copy does not find `lib.sh`, so every commit stops. Write a hook that runs the guard instead (git runs it from the top of the working tree): `printf '#!/bin/sh\nexec utilities/sops-git-filters/encryption-guard.sh\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit`.
+
+## The guard in CI
+
+A hook runs only in a clone where someone installed it, `--no-verify` skips it, and a merge that needs no manual step runs none. Run the guard in CI as well. It checks the index of a checkout, which holds the commit that was checked out (for a pull request, GitHub's merge of it into the base branch). It needs bash, git and awk: no keys and no `sops`.
+
+On GitHub Actions, this repository is an action (`action.yml`, from v4.1.0 on). It runs `encryption-guard.sh` of the version you pin on the repository you checked out, with no submodule:
+
+```yaml
+# .github/workflows/secrets.yml
+name: secrets
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  encryption-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: realsby/sops-git-filters@v4.1.0
+```
+
+Pin a release tag, as above, or the commit of one: `realsby/sops-git-filters@<commit> # v4.1.0`. A `v*` tag of this repository cannot be moved or deleted (see [Repository policy](#repository-policy)); a commit is the pin that does not depend on that. Do not use `@main`, where the work between two releases happens.
+
+The step fails when the guard would block a commit, and when it cannot finish its check; the job log shows its report. The action has one input:
+
+- `working-directory`: a directory of the repository to check, relative to the workspace or absolute. The default is the workspace, where `actions/checkout` puts the repository when it has no `path`.
+
+Its name, its input and what a failed step means stay the same within a major version.
+
+On any other CI, clone a release tag of this repository and run the script from the top of your checkout:
+
+```sh
+git clone --quiet --depth 1 --branch v4.1.0 https://github.com/realsby/sops-git-filters.git "${TMPDIR:-/tmp}/sops-git-filters"
+"${TMPDIR:-/tmp}/sops-git-filters/encryption-guard.sh"
+```
+
+With installation option A or B the scripts are in your repository already: run `utilities/sops-git-filters/encryption-guard.sh` (with option A, from a checkout with submodules).
+
+The guard sees the files of one commit, not every commit of a push or a pull request: a plaintext secret that a later commit removed again is still in history, and the guard does not report it. It checks every SOPS-managed file of that commit, not only the changed ones, so add a `schedule:` trigger if commits can reach the default branch without the workflow (`[skip ci]` in a commit message skips it): the next run finds what they brought.
 
 ## Merging secrets
 
@@ -502,7 +544,7 @@ What you must still do:
 - **Re-run the tightening where hooks don't reach.** The hooks live in `.git/hooks`, which is not cloned, so a clone that never runs `install.sh` gets neither the filters nor the permissions. Anything that materialises secrets outside git (`sops decrypt > file`, a deploy script, an editor's temp copy) sets its own mode: run `harden-permissions.sh` afterwards or set the mode yourself. Do the same after `git stash`, `git stash pop` and `git reset --hard`: git runs no hook for them.
 - **Mind whose branches you check out while a session is live.** The smudge filter decrypts whatever a checkout brings, and a SOPS document says in its own metadata which key to ask for: an age recipient, a KMS key, a Vault address. `sops` follows that. A blob in a branch from someone else can name a key service you never use, and `sops` contacts it with your credentials. With HashiCorp Vault this was reproduced: `sops decrypt` sent the `X-Vault-Token` header to the address in the blob. With AWS it would be a signed `Decrypt` call for a foreign key ARN (not tested). This tool cannot stop it, because git hands the blob to the filter as part of the checkout. The clean filter does the same outside a checkout: a SOPS document in a managed path that is not the blob git holds (a copy from somewhere else, or one written into the working tree by a script) is decrypted to check it at the next `git status` or `git add`, so `sops` contacts the key service that document names. Read a change to a SOPS-managed file as ciphertext first (`git diff --no-textconv`, or the pull request page: the `sops` metadata with the key names is in clear), and do not check out branches of people you do not trust with a token or session for a key service in your environment.
 - **Review changes to `.sops.yaml`.** It decides who can read every secret edited after it. Put it under CODEOWNERS or a required review; see [Changing recipients](#changing-recipients-re-key).
-- **Client-side hooks are opt-in.** A collaborator who never runs `install.sh`/`pre-commit install` has no filter and no guard; if they create a *new* secret file it lands in plaintext. Mitigate with a CI check: run `encryption-guard.sh` on a checkout of the repository, from the submodule (check out with submodules) or from a checkout of a release tag of this tool. It needs no keys. It catches a new file only when `.gitattributes` marks its name, which the wildcards are for. A search for `ENC[AES256_GCM` is not enough: a dotenv file with one encrypted value next to plaintext ones passes it, and so does a SOPS envelope that carries plaintext (its MAC is always `ENC[...]`).
+- **Client-side hooks are opt-in.** A collaborator who never runs `install.sh`/`pre-commit install` has no filter and no guard; if they create a *new* secret file it lands in plaintext. Mitigate with a CI check: run `encryption-guard.sh` on a checkout of the repository, with the action of this repository or from a checkout of a release tag (see [The guard in CI](#the-guard-in-ci)). It needs no keys. It catches a new file only when `.gitattributes` marks its name, which the wildcards are for. A search for `ENC[AES256_GCM` is not enough: a dotenv file with one encrypted value next to plaintext ones passes it, and so does a SOPS envelope that carries plaintext (its MAC is always `ENC[...]`).
 - **History is forever.** Anything committed in plaintext *before* adoption stays in history: rewrite history or rotate those secrets.
 - **Rotate on suspicion.** Ciphertext in a public/leaked repo is only as strong as your key custody.
 
@@ -632,7 +674,7 @@ Needs `git`, `sops` and `age-keygen` on PATH. Every test builds a throwaway repo
 
 Two tests drive the [pre-commit](https://pre-commit.com) framework (or `prek`) and are skipped when neither is on PATH. `SGF_HOOK_RUNNER=prek` picks the one to use, and `SGF_NO_SKIP=1` turns a skipped test into a failure, except for the tests that `SGF_ALLOW_SKIP` names (test names, separated by spaces). A selection that matches no test fails too. A test of something the system at hand lacks skips itself: a git feature newer than that git, Unix file modes, symbolic links, a file name the file system cannot hold.
 
-CI (`.github/workflows/tests.yml`) runs shellcheck and the suite on Linux and macOS, with the oldest `sops` that `install.sh` accepts and with a current one, each with X25519 and with post-quantum age keys. It downloads `sops`, `age`, `prek` and shellcheck from their GitHub releases and checks each file against a SHA-256 pinned in the repository (`tests/ci-install-tools.sh`) before using it. The two hook tests run there with that `prek`, and `SGF_NO_SKIP=1` is set: a test that skips itself fails the job. One more job sets `core.autocrlf=true`, adds this repository as a submodule of a new repository, runs `install.sh` from it and commits a secret with the guard as the pre-commit hook: it fails when a script is checked out with CRLF line endings.
+CI (`.github/workflows/tests.yml`) runs shellcheck and the suite on Linux and macOS, with the oldest `sops` that `install.sh` accepts and with a current one, each with X25519 and with post-quantum age keys. It downloads `sops`, `age`, `prek` and shellcheck from their GitHub releases and checks each file against a SHA-256 pinned in the repository (`tests/ci-install-tools.sh`) before using it. The two hook tests run there with that `prek`, and `SGF_NO_SKIP=1` is set: a test that skips itself fails the job. One more job sets `core.autocrlf=true`, adds this repository as a submodule of a new repository, runs `install.sh` from it and commits a secret with the guard as the pre-commit hook: it fails when a script is checked out with CRLF line endings. And one runs the action of `action.yml` from the checkout (`uses: ./`) on Linux, macOS and Windows: it must pass a repository whose secret the clean filter encrypted, and fail a clone of it with a plaintext secret. It is not a required check.
 
 A second workflow (`.github/workflows/rolling.yml`) runs the suite every Saturday on Linux and macOS with the newest `sops`, `age`, `git`, bash and gawk from nixpkgs, so a release that breaks the filters shows here first. GitHub disables its schedule after 60 days without activity in this repository, so the run fails on the last two Saturdays before that day; `gh workflow enable rolling.yml` turns it on again afterwards.
 
