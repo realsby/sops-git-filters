@@ -60,6 +60,8 @@ After the update, run `install.sh` again in every clone: git runs the copy under
 
 - **Windows: the guard did not read the global and system attributes files**, because git prints their paths as `C:/...` and the guard took them for relative paths. A macro there that turns `filter` off (`[attr]binary -filter`) let a plaintext secret through. Such a path now counts as absolute, as does a path on a network share (`\\server\share\...`).
 
+  Advisory: [GHSA-957f-4xmw-r878](https://github.com/realsby/sops-git-filters/security/advisories/GHSA-957f-4xmw-r878).
+
 ### Performance
 
 - **The clean filter remembers its answer for 10 minutes** ([#21](https://github.com/realsby/sops-git-filters/issues/21)). Git runs it each time it looks at a secret with uncommitted changes, and each run decrypted the stored version and encrypted the edit: two requests to a key service, and a new ciphertext every time. Now the first look after an edit costs that; later `git status`, `git diff --stat`, `git add` and `git commit -a` do not call `sops` at all, and `git diff` calls it once (for the text it shows). They all see the same ciphertext for the same edit. On disk, in `.git/sops-git-filters/cache/`: HMACs under a random key of the repository, and object ids, never plaintext. `SOPS_FILTER_CACHE=0` turns it off. README: "What the clean filter remembers".
@@ -101,6 +103,8 @@ After the update, run `install.sh` again in every clone: git runs the copy under
   - On macOS, the awk that checks a blob ends a line at a NUL byte, so plaintext after a NUL byte was never looked at. A blob with a NUL byte is now refused: a SOPS document never has one.
 - **The `ENC[...]` check looks at the whole value.** It was an alphabet test, so `ENC[AES256_GCM,data:MyPassword123,iv:x,tag:y,type:str]` passed as ciphertext. It now checks the field order, the base64 shape, the iv and tag lengths that every sops release writes, and the type.
 - **`install.sh` no longer writes plaintext through a link.** The re-smudge pass followed a symlink in place of a secret, a symlinked directory on its path, and a hard link, and wrote the plaintext outside the working tree. Such a file is now left encrypted and reported (exit status 3). `harden-permissions.sh` no longer changes the mode of a file reached through a symlinked directory.
+
+Advisory for these three: [GHSA-phfx-8mr8-r3pq](https://github.com/realsby/sops-git-filters/security/advisories/GHSA-phfx-8mr8-r3pq).
 
 ### Behaviour changes
 
@@ -156,6 +160,12 @@ After the update, run `install.sh` again in every clone: git runs the copy under
 ### Why this is a major version
 
 Git no longer runs the scripts of your checkout of the tool. It runs a copy that `install.sh` puts inside the git directory. **After an update of the tool, a clone keeps running the old code until `install.sh` has run there again.** Before, a submodule bump or a new vendored copy took effect at once.
+
+### Security
+
+- **A checkout could change the scripts git runs.** Up to v2.1.0, git config and the hooks named the scripts in the working tree. With the tool inside the repository (a vendored copy, or a submodule that a checkout or `git submodule update` moved), a branch that changed them made git run its own `clean-filter.sh`, `merge-driver.sh` and `harden-permissions.sh`, the clean filter with your plaintext on stdin. Git now runs the copy that `install.sh` puts inside the git directory.
+
+  Advisory: [GHSA-wj7x-7r2x-442m](https://github.com/realsby/sops-git-filters/security/advisories/GHSA-wj7x-7r2x-442m).
 
 ### Upgrading
 
