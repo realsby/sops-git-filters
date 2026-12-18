@@ -17,7 +17,7 @@ The version follows what users meet:
 A branch `release/vX.Y.Z` from `main`, titled "Release vX.Y.Z", with three commits:
 
 1. `lib: version X.Y.Z`: `SGF_VERSION` in `lib.sh`.
-2. `README, pre-commit manifest: examples name vX.Y.Z`: the tag in the README's update steps (installation option A) and in its pre-commit example (option C), and the `rev:` of the example at the top of `.pre-commit-hooks.yaml`.
+2. `README, pre-commit manifest: examples name vX.Y.Z`: the tag in the README's update steps (installation option A), in its pre-commit example (option C) and in "Checking a release tag", and the `rev:` of the example at the top of `.pre-commit-hooks.yaml`.
 3. `CHANGELOG: vX.Y.Z is released on YYYY-MM-DD`: `## Unreleased` becomes `## vX.Y.Z — YYYY-MM-DD`. Below it go the link `[All changes since vA.B.C](https://github.com/realsby/sops-git-filters/compare/vA.B.C...vX.Y.Z)` and a few words on who should update. Every update needs `install.sh` again in every clone: say so.
 
 `tests/run.sh examples` fails when one of these copies names another version than `lib.sh`.
