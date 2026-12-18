@@ -213,6 +213,77 @@ test_lib_json_document_check_is_linear() {
 	[[ "${SECONDS}" -lt 30 ]] || fail "checking a 2 MB document took ${SECONDS}s"
 }
 
+# The same for strings with escaped quotes (\"), which split() cuts into
+# pieces, and for long runs of backslashes before a quote. Put back
+# together one piece at a time, and counted with one substr() per
+# backslash, both took time that grows with the square of the length:
+# 400 KB of \" took 3.6 s with the awk of macOS and 22 s with busybox
+# awk, and the filter and the guard read such a file at every git status
+# and commit. These two documents took over 4 minutes with the awk of
+# macOS. Now they take about 1 s there and 2 to 5 s with busybox awk,
+# the slowest; the limit leaves room for a slow runner.
+test_lib_json_document_check_is_linear_with_escaped_quotes() {
+	load_lib
+	local quotes backslashes doc_quotes doc_backslashes
+	quotes="$(awk 'BEGIN { for (i = 0; i < 1000000; i++) printf "%s", "\\\"" }')"
+	backslashes="$(awk 'BEGIN { for (i = 0; i < 2000000; i++) printf "%s", "\\" }')"
+	assert_eq "${#quotes} ${#backslashes}" "2000000 2000000" "2 MB of \\\" and 2 MB of backslashes"
+	doc_quotes="$(envelope "${quotes}")"
+	doc_backslashes="$(sops_doc '"encrypted_regex": "'"${backslashes}"'", "mac": "'"${ENC}"'", "version": "3.13.3"')"
+
+	SECONDS=0
+	is_not sgf_is_sops_doc json "${doc_quotes}"
+	is sgf_is_sops_doc json "${doc_backslashes}"
+	[[ "${SECONDS}" -lt 30 ]] || fail "checking two documents of 2 MB with escapes took ${SECONDS}s"
+}
+
+# A string with escaped quotes is put back together whole: it is the
+# same string, however many pieces it has and however many backslashes
+# stand before a quote (an odd number escapes it, an even one does not).
+# shellcheck disable=SC1003  # the backslashes are meant literally
+test_lib_json_document_escaped_quotes() {
+	load_lib
+	local good='"mac": "'"${ENC}"'", "version": "3.13.3"'
+	local ctx='"kms": [{"arn": "a", "enc": "e", "context": {'
+	local s
+
+	# a backslash before a quote, in a value sops leaves in clear
+	for s in 'a\"b' '\"' '\"\"' 'a\\' '\\' '\\\\' 'a\\\"b' '\\\"' '\\\"\\' 'a\\\\\"\\\\'; do
+		is sgf_is_sops_doc json "$(sops_doc '"encrypted_regex": "'"${s}"'", '"${good}")"
+	done
+	# an odd number of backslashes: the quote does not end the string
+	for s in 'a\' '\' 'a\\\' '\"\'; do
+		is_not sgf_is_sops_doc json "$(sops_doc '"encrypted_regex": "'"${s}"'", '"${good}")"
+	done
+	is_not sgf_is_sops_doc json $'{\n\t"data": "\\"\\"",\n\t"sops": {'"${good}"$'}\n}\n'
+	is_not sgf_is_sops_doc json '{"data": "'"${ENC}"'\"", "sops": {'"${good}"'}}'
+
+	# Keys of an encryption context are free text: two keys that differ
+	# after an escaped quote are two keys, one key twice is refused.
+	is sgf_is_sops_doc json "$(sops_doc "${ctx}"'"k\"1": "v", "k\"2": "v", "k\\": "v", "k": "v"}}], '"${good}")"
+	is_not sgf_is_sops_doc json "$(sops_doc "${ctx}"'"k\"1": "v", "k\"1": "v"}}], '"${good}")"
+	assert_eq "$(sops_doc "${ctx}"'"k\"1": "v", "k\"1": "v"}}], '"${good}" | sgf_doc_problem json)" \
+		"a key appears twice" "reason for a key twice"
+	# The name of a key comes out whole, as it stands in the document.
+	s='age1\"x\\\"y\\'
+	assert_eq "$(sops_doc '"age": [{"recipient": "'"${s}"'", "enc": "e"}], '"${good}" | sgf_doc_keys json)" \
+		$'1\tage '"${s}" "a recipient with escaped quotes"
+
+	# Long runs, of an odd and of an even length.
+	local quotes backslashes
+	quotes="$(awk 'BEGIN { for (i = 0; i < 100001; i++) printf "%s", "\\\"" }')"
+	backslashes="$(awk 'BEGIN { for (i = 0; i < 100001; i++) printf "%s", "\\" }')"
+	is sgf_is_sops_doc json "$(sops_doc '"encrypted_regex": "'"${quotes}"'", '"${good}")"
+	is sgf_is_sops_doc json "$(sops_doc '"encrypted_regex": "'"${backslashes}"'\", '"${good}")"    # 100,002
+	is sgf_is_sops_doc json "$(sops_doc '"encrypted_regex": "'"${backslashes}"'"", '"${good}")"    # 100,001 and \"
+	is_not sgf_is_sops_doc json "$(sops_doc '"encrypted_regex": "'"${backslashes}"'", '"${good}")"  # 100,001
+	assert_eq "$(envelope "${quotes}" | sgf_doc_problem json)" "\"data\" is not encrypted" "reason for 100,001 \\\" in data"
+	assert_eq "$(sops_doc '"age": [{"recipient": "'"${quotes}x${backslashes}\\"'", "enc": "e"}], '"${good}" | sgf_doc_keys json)" \
+		$'1\tage '"${quotes}x${backslashes}\\" "a recipient of 100,001 \\\", x and 100,002 backslashes, whole"
+	is sgf_is_sops_doc json "$(sops_doc "${ctx}"'"'"${quotes}"'": "v", "'"${quotes}"'\\": "v"}}], '"${good}")"
+	is_not sgf_is_sops_doc json "$(sops_doc "${ctx}"'"'"${quotes}"'": "v", "'"${quotes}"'": "v"}}], '"${good}")"
+}
+
 test_lib_dotenv_document() {
 	load_lib
 	local doc
