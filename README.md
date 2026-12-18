@@ -545,7 +545,7 @@ The first run trusts what is checked out at that moment, so read what it prints.
 **When your team adds a key service** (a KMS key next to the age keys, another Vault), every clone has to allow it, by hand. Until it does, git stops at the first file that names it, as it does when `sops` cannot decrypt: [When sops cannot decrypt](#when-sops-cannot-decrypt-preflight-and-recovery) says what that leaves behind and how to get back. So:
 
 1. Whoever adds it allows it in their own clone first, then changes `.sops.yaml` and runs `rekey.sh`. Without the first step `git add` and `rekey.sh` refuse what `sops` returns and print the line to run.
-2. Put that line into the pull request. Everyone runs it before they pull: `git config --local --add sops-git-filters.allow '…'`.
+2. Put that line into the pull request. Everyone runs it before they pull: `git config --local --add sops-git-filters.allow '…'`. A server or a CI runner that keeps its clone between runs needs it too; a job that clones afresh and runs `install.sh` does not.
 3. Pulled first? Run the line the message printed, then follow "The way back" of that section.
 
 **The way out.** `git config --local --add sops-git-filters.allow any` (with `--global` in place of `--local`: for all your clones) switches the check off: `sops` is started on every blob, as in v4. To switch it on again: `git config --local --unset sops-git-filters.allow '^any$'`. For one command: `git -c sops-git-filters.allow=any <command>`.
