@@ -478,12 +478,13 @@ test_clean_printed_commands_keep_a_trailing_newline() {
 	printf 'N=2\n' | encrypt_for json "${AGE_PUB_A}" >"${file}"
 	run git add -- "${file}"
 	assert_eq "${RC}" "0" "git add of a SOPS document"
-	# The printed command holds the newline of each of the two paths: it
-	# spans three lines. Their shape is checked before the eval, which
+	# The printed command holds the newline of each of the two paths, as
+	# \n in a $'...' string: it is one line, with no newline of the name
+	# in it (audit SEC-007). Its shape is checked before the eval, which
 	# must not run a line of some other message.
 	line="${OUT#*For the plaintext there: }"
-	line="$(printf '%s\n' "${line}" | head -3)"
-	[[ "${line}" == "rm '"*$'\n'"' && git checkout -- '"*$'\n'"'" ]] ||
+	line="${line%%$'\n'*}"
+	[[ "${line}" == "rm \$'"*"/b.secret\\n' && git checkout -- \$'"*"/b.secret\\n'" ]] ||
 		fail "the printed command does not keep the newline of the name: [${line}]"
 	(cd sub && eval "${line}")
 	assert_eq "$(cat "${file}")" "N=2" "the file, decrypted"

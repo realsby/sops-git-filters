@@ -277,6 +277,20 @@ swap() {
 	{ print }'
 }
 
+# shown_name <name> : the name as the scripts print it: as git prints it
+# (double quotes, C-style escapes) when it holds a control character, else
+# as it is (sgf_quote_name in lib.sh). Git's form comes from git itself,
+# from the repository at hand.
+shown_name() {
+	local out
+	if [[ "$1" == *[[:cntrl:]]* ]]; then
+		out="$(git -c core.quotepath=off check-attr filter -- "$1")" || return 1
+		printf '%s' "${out%: filter: *}"
+	else
+		printf '%s' "$1"
+	fi
+}
+
 blob_id() { # <path> : object id of the index entry
 	git ls-files -s -- "$1" | awk '{print $2}'
 }

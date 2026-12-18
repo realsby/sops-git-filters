@@ -265,6 +265,48 @@ sgf_is_absolute() {
 	return 1
 }
 
+# ── File names in messages ────────────────────────────────────────
+# Whoever can add a file under a managed pattern picks its name. Printed
+# as it is, a newline in a name starts a line of its own, which can pass
+# for a line of the report, and an ESC starts a terminal escape sequence.
+# A name with a control character (a byte below 0x20, or 0x7f) is
+# printed as git prints it: in double quotes, with C-style escapes (\n,
+# \t, \033, ..., and \" and \\ for a quote and a backslash). Any other
+# name is printed as it is (audit SEC-007).
+#
+# sgf_quote_name <name> [<quote>] : the name as a message prints it, in
+# REPLY. With the quote ' in place of ", the same escapes make the body
+# of a $'...' string of bash and zsh (sgf_paste_path below). In the C
+# locale (see the top of this file) [[:cntrl:]] is exactly the bytes
+# above. Builtins only: no subshell per name.
+sgf_quote_name() {
+	local rest="$1" quote="${2:-\"}" out="" c
+	if [[ "${rest}" != *[[:cntrl:]]* ]]; then
+		REPLY="${rest}"
+		return 0
+	fi
+	while [[ -n "${rest}" ]]; do
+		c="${rest:0:1}"
+		rest="${rest:1}"
+		case "${c}" in
+		"${quote}" | "\\") out="${out}\\${c}" ;;
+		$'\a') out="${out}\\a" ;;
+		$'\b') out="${out}\\b" ;;
+		$'\t') out="${out}\\t" ;;
+		$'\n') out="${out}\\n" ;;
+		$'\v') out="${out}\\v" ;;
+		$'\f') out="${out}\\f" ;;
+		$'\r') out="${out}\\r" ;;
+		[[:cntrl:]])
+			printf -v c '\\%03o' "'${c}"
+			out="${out}${c}"
+			;;
+		*) out="${out}${c}" ;;
+		esac
+	done
+	REPLY="${quote}${out}${quote}"
+}
+
 # ── Paths in the commands a message prints ────────────────────────
 # A message that tells the user what to run gives the full path in single
 # quotes, so the line can be pasted as it is, from any directory of the
@@ -280,9 +322,19 @@ sgf_is_absolute() {
 # The pattern and the replacement are unquoted variables: bash 3.2 keeps
 # the quotes of "$q" in the result of "${1//"$q"/"$r"}", and bash 5.2
 # reads an unquoted & in the replacement as the match (there is none).
+#
+# A path with a control character is printed as $'...', with the
+# escapes of sgf_quote_name: bash and zsh read it as the same path, and
+# the message carries no newline or ESC of the name.
 sgf_paste_path() {
 	local q="'" r="'\\''"
-	printf "'%s'" "${1//$q/$r}"
+	case "$1" in
+	*[[:cntrl:]]*)
+		sgf_quote_name "$1" "'"
+		printf '$%s' "${REPLY}"
+		;;
+	*) printf "'%s'" "${1//$q/$r}" ;;
+	esac
 }
 
 # sgf_paste_pathspec <absolute path> : the same, for a git command that
