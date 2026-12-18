@@ -79,6 +79,16 @@
 # ║  modified: now and then a rebase stopped because of it. A        ║
 # ║  value already set in .git/config is left alone.                 ║
 # ║                                                                  ║
+# ║  The key services this clone may contact: on its first run in a  ║
+# ║  clone (also the first run after an update from before v5.0.0)   ║
+# ║  it writes the list sops-git-filters.allow into .git/config:     ║
+# ║  the key services that the secrets of the checked-out commit     ║
+# ║  name, or "none" when they name age and PGP keys only. From then ║
+# ║  on no script starts sops on a file that names another one       ║
+# ║  (lib.sh). A list that is there, in any git config file, is      ║
+# ║  kept and never added to; files that name a key service outside  ║
+# ║  it are listed at the end.                                       ║
+# ║                                                                  ║
 # ║  It also looks at what git already holds: a SOPS-managed file    ║
 # ║  whose blob in the index or in HEAD is not an encrypted SOPS     ║
 # ║  document was committed in plaintext (before the filter          ║
@@ -98,10 +108,11 @@
 # ║       installed and no file was decrypted.                       ║
 # ║    3  filters and hooks are in place, but files need attention:  ║
 # ║       tracked in plaintext, still stored in the other storage    ║
-# ║       format, not decrypted because sops could not (keys or      ║
-# ║       credentials missing) or because the working copy is        ║
-# ║       reached through a symlink or a hard link, or holding NUL   ║
-# ║       bytes. See the lists printed at the end.                   ║
+# ║       format, naming a key service this clone does not allow,    ║
+# ║       not decrypted because sops could not (keys or credentials  ║
+# ║       missing) or because the working copy is reached through a  ║
+# ║       symlink or a hard link, or holding NUL bytes. See the      ║
+# ║       lists printed at the end.                                  ║
 # ║                                                                  ║
 # ║  Requires:                                                       ║
 # ║    - sops >= 3.12.1 on PATH                                      ║
@@ -291,6 +302,93 @@ if [[ -L "${INSTALL_DIR}" ]]; then
 	echo "Error: ${INSTALL_DIR} is a symlink. Remove it and re-run this script." >&2
 	exit 1
 fi
+
+# ── The key services this clone may contact ────
+# A SOPS document names the key service sops asks, and from v5.0.0 on
+# every script starts sops on a stored document only when the list of
+# this clone, the git setting sops-git-filters.allow, allows each key
+# service the document names (lib.sh). A clone without a list gets one
+# now, before the scripts that enforce it are installed below: the key
+# services that the SOPS-managed files of the checked-out commit name, or
+# "none" when they name age and PGP keys only. So a repository that
+# worked before this run works after it, and a file that names anything
+# else is refused from now on.
+#
+# Of the commit (HEAD), not of the index: while a merge, a rebase or a
+# cherry-pick is in progress the index holds blobs of the other side,
+# which nobody has accepted yet.
+#
+# Only once. A list that is there is kept and never added to: a later
+# run, after a checkout of someone else's branch, would allow whatever
+# that branch names. "There" means any value git reads for the setting:
+# in .git/config, in the user's own config, or given for this run. Who
+# set a list anywhere has decided what is allowed. To start over:
+# git config --local --unset-all sops-git-filters.allow, then this
+# script, on a branch you trust.
+if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
+	# The loop reads the list through a process substitution, whose exit
+	# status is lost: a list that cannot be made must not look like "no
+	# key service is named", which would be written down for good.
+	if ! sgf_ls_managed "${TARGET_ROOT}" >/dev/null; then
+		echo "Error: cannot list the tracked files and their attributes (git's message is above)." >&2
+		echo "Nothing was installed or changed. Fix that and re-run this script." >&2
+		exit 1
+	fi
+	ALLOW_SEED=""
+	previous_path=""
+	while IFS= read -r -d '' record; do
+		# "<mode> <object id> <stage>" TAB <path> (lib.sh). An unmerged path
+		# is listed once per stage; its first entry stands for it.
+		path="${record#*$'\t'}"
+		[[ "${path}" != "${previous_path}" ]] || continue
+		previous_path="${path}"
+		index_mode="${record%% *}"
+		[[ "${index_mode}" != "120000" && "${index_mode}" != "160000" ]] || continue
+		head_sha="$(git -C "${TARGET_ROOT}" rev-parse -q --verify "HEAD:${path}" 2>/dev/null || true)"
+		[[ -n "${head_sha}" ]] || continue
+		# In either storage format: a format change that is not finished
+		# still encrypts for the same key services.
+		if sgf_blob_is_sops_doc "${STORE_FORMAT}" "${head_sha}" "${TARGET_ROOT}"; then
+			seed_format="${STORE_FORMAT}"
+		elif sgf_blob_is_sops_doc "${OTHER_FORMAT}" "${head_sha}" "${TARGET_ROOT}"; then
+			seed_format="${OTHER_FORMAT}"
+		else
+			continue
+		fi
+		seed_doc="$(git -C "${TARGET_ROOT}" cat-file blob "${head_sha}" && printf x)" || continue
+		services="$(sgf_services "${seed_format}" "${seed_doc%x}")" || continue
+		while IFS= read -r service; do
+			# An entry that cannot be compared ("? ...") is never allowed;
+			# the walk below lists the file.
+			case "${service}" in
+			"" | "? "*) continue ;;
+			esac
+			case $'\n'"${ALLOW_SEED}" in
+			*$'\n'"${service}"$'\n'*) ;;
+			*) ALLOW_SEED="${ALLOW_SEED}${service}"$'\n' ;;
+			esac
+		done <<<"${services}"
+	done < <(sgf_ls_managed "${TARGET_ROOT}")
+	if [[ -z "${ALLOW_SEED}" ]]; then
+		git_cfg "${SGF_ALLOW_KEY}" none
+		echo "Key services: this clone allows none from now on (${SGF_ALLOW_KEY} = none in .git/config)."
+		echo "  The secrets of the checked-out commit name age and PGP keys only, which need no key service."
+	else
+		while IFS= read -r service; do
+			[[ -z "${service}" ]] || git_cfg --add "${SGF_ALLOW_KEY}" "${service}"
+		done <<<"${ALLOW_SEED}"
+		echo "Key services: this clone allows these from now on (${SGF_ALLOW_KEY} in .git/config),"
+		echo "  taken from the secrets of the checked-out commit. Check that each of them is yours:"
+		printf '%s' "${ALLOW_SEED}" | sed 's/^/    /'
+	fi
+	echo "  sops is not started on a file that names another key service. README, \"Allowed key services\"."
+	if ! sgf_version_ge "${SOPS_VERSION}" "3.13.0"; then
+		echo "  sops ${SOPS_VERSION} does not hold .sops.yaml to the Vault addresses of that list when it encrypts;"
+		echo "  sops 3.13.0 and newer does."
+	fi
+fi
+sgf_allow_load "${TARGET_ROOT}"
+
 if [[ "${SCRIPT_DIR}" == "${TARGET_ROOT}"/* ]]; then
 	INSTALL_SOURCE="${SCRIPT_DIR#"${TARGET_ROOT}"/}"
 else
@@ -430,6 +528,8 @@ PLAINTEXT_IN_GIT=""
 OTHER_FORMAT_IN_GIT=""
 STILL_ENCRYPTED=""
 STILL_ENCRYPTED_KEY_TYPES=""
+NOT_ALLOWED=""
+NOT_ALLOWED_SERVICES=""
 HOLDS_NUL_BYTES=""
 THROUGH_A_LINK=""
 previous_path=""
@@ -488,6 +588,21 @@ while IFS= read -r -d '' record; do
 		PLAINTEXT_IN_GIT="${PLAINTEXT_IN_GIT}   - ${path}  (${where})${why:+  [${why}]}"$'\n'
 		# Nothing to decrypt when the index version is not ciphertext.
 		[[ "${where}" == "HEAD" ]] || continue
+	fi
+
+	# ── Does it name a key service this clone does not allow? ────
+	# Then sops is not started for it, here or in any filter. Listed at
+	# the end, whether or not the working copy needs decrypting.
+	if ! refused="$(sgf_blob_services_refused "${STORE_FORMAT}" "${index_sha}" "${TARGET_ROOT}")"; then
+		NOT_ALLOWED="${NOT_ALLOWED}   - ${path}"$'\n'
+		while IFS= read -r service; do
+			[[ -n "${service}" ]] || continue
+			case $'\n'"${NOT_ALLOWED_SERVICES}" in
+			*$'\n'"${service}"$'\n'*) ;;
+			*) NOT_ALLOWED_SERVICES="${NOT_ALLOWED_SERVICES}${service}"$'\n' ;;
+			esac
+		done <<<"${refused}"
+		continue
 	fi
 
 	[[ -f "${f}" ]] || continue
@@ -964,6 +1079,36 @@ if [[ -n "${STILL_ENCRYPTED}" ]]; then
 		echo " git status, git add and git commit -a then fail on such a file"
 		echo " until your keys are back. Without them, put the version git holds"
 		echo " in its place with the git cat-file line that error prints."
+		echo "========================================================"
+	} >&2
+	ATTENTION=1
+fi
+
+# sops is not started for these files.
+if [[ -n "${NOT_ALLOWED}" ]]; then
+	{
+		echo ""
+		echo "========================================================"
+		echo " KEY SERVICES THIS CLONE DOES NOT ALLOW"
+		echo "========================================================"
+		echo ""
+		echo " These files name a key service that is not on the list of this"
+		echo " clone (${SGF_ALLOW_KEY}). sops is not started for them, so git"
+		echo " cannot check them out, show them or merge them here:"
+		echo ""
+		printf '%s' "${NOT_ALLOWED}"
+		echo ""
+		echo " What they name:"
+		sgf_refused_list "   " "${NOT_ALLOWED_SERVICES}"
+		echo ""
+		if [[ -n "$(sgf_allow_commands "" "${NOT_ALLOWED_SERVICES}")" ]]; then
+			echo " If that is a key service of this repository (someone added it to"
+			echo " .sops.yaml), allow it in this clone and re-run this script:"
+			sgf_allow_commands "   " "${NOT_ALLOWED_SERVICES}"
+			echo " If you did not expect it, do not: the file may come from someone"
+			echo " who wants your credentials sent there."
+		fi
+		echo " README, \"Allowed key services\"."
 		echo "========================================================"
 	} >&2
 	ATTENTION=1
