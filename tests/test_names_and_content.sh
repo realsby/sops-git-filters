@@ -137,8 +137,14 @@ test_names_with_control_characters_are_quoted_in_messages() {
 	assert_contains "${OUT}" "sops cannot decrypt ${shown} (" "preflight.sh"
 	assert_not_contains "${OUT}" $'\033' "preflight.sh"
 
-	# One more recipient: the keys change.
+	# One more recipient: the keys change. Without the key, sops updatekeys
+	# fails, and what it said, which names the file, is shown too.
 	write_sops_yaml "${AGE_PUB_B}"
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh"
+	assert_eq "${RC}" "1" "rekey.sh exit status without the key"
+	assert_contains "${OUT}" "FAILED  ${shown}: sops updatekeys said:"$'\n' "rekey.sh without the key"
+	assert_contains "${OUT}" "red?[31m" "rekey.sh without the key: what sops said, with the ESC as ?"
+	assert_not_contains "${OUT}" $'\033' "rekey.sh without the key"
 	run "${TOOL}/rekey.sh"
 	assert_eq "${RC}" "0" "rekey.sh exit status"
 	assert_contains "${OUT}" "re-keyed  ${shown}"$'\n' "rekey.sh"

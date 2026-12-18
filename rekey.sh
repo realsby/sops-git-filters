@@ -140,7 +140,10 @@ rekey_entry() {
 			failed=$((failed + 1))
 		elif ! output="$(sops --config "${WORK}/.sops.yaml" updatekeys --yes --input-type "${STORE_FORMAT}" "${copy}" 2>&1)"; then
 			echo "FAILED  ${shown}: sops updatekeys said:" >&2
-			printf '%s\n' "${output}" | sed 's/^/          /' >&2
+			# sops names the copy it was given, with the raw name in its path:
+			# its control characters become "?" (an ESC would reach the
+			# terminal), and every line stays indented under this one.
+			printf '%s\n' "${output}" | sed 's/[[:cntrl:]]/?/g; s/^/          /' >&2
 			failed=$((failed + 1))
 		elif ! new_oid="$(git hash-object --no-filters -- "${copy}")"; then
 			echo "FAILED  ${shown}: could not read what sops updatekeys wrote (see the message above)" >&2
