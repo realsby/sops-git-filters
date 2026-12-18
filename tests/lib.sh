@@ -138,6 +138,81 @@ write_sops_yaml() {
 	} >.sops.yaml
 }
 
+# ── PGP keys (gpg) ────
+# pgp_setup : for a test with PGP keys. Skips the test where gpg is
+# missing. Otherwise it makes two throwaway keys without a passphrase in
+# a GnuPG home of the test's own, exports it as GNUPGHOME, and sets
+# PGP_FP_A and PGP_FP_B to their fingerprints. When the test ends, its
+# gpg-agent (and any other daemon of gpg) is stopped and the home is
+# removed (pgp_cleanup, an EXIT trap: each test runs in a subshell).
+#
+# The homes sit in a short directory of /tmp, not in the test's
+# directory: gpg-agent makes its sockets in the home, and the path of a
+# socket has room for 104 bytes on macOS, fewer than the test's
+# directory has there ("File name too long").
+PGP_ROOT=""
+pgp_setup() {
+	local tool
+	for tool in gpg gpgconf; do
+		command -v "${tool}" >/dev/null 2>&1 || skip "${tool} is not installed: the PGP tests need gpg and gpgconf"
+	done
+	PGP_ROOT="$(mktemp -d /tmp/sgf-gpg.XXXXXX)"
+	trap pgp_cleanup EXIT
+	GNUPGHOME="$(pgp_home main)"
+	export GNUPGHOME
+	PGP_FP_A="$(pgp_new_key a)"
+	PGP_FP_B="$(pgp_new_key b)"
+}
+
+pgp_cleanup() {
+	local home
+	for home in "${PGP_ROOT}"/*; do
+		[[ -d "${home}" ]] || continue
+		GNUPGHOME="${home}" gpgconf --kill all >/dev/null 2>&1 || true
+	done
+	rm -rf "${PGP_ROOT}"
+}
+
+# pgp_home <name> [fingerprint...] : print the path of a new GnuPG home
+# <name>. Once GNUPGHOME is set, the new home holds its public keys and
+# the secret keys named: what a teammate who lacks a key has.
+pgp_home() {
+	local home="${PGP_ROOT}/$1" fp
+	shift
+	mkdir -m 700 "${home}"
+	if [[ -n "${GNUPGHOME:-}" ]]; then
+		gpg --batch --export | GNUPGHOME="${home}" gpg --batch --quiet --import
+		for fp in "$@"; do
+			gpg --batch --export-secret-keys "${fp}" | GNUPGHOME="${home}" gpg --batch --quiet --import
+		done
+	fi
+	printf '%s\n' "${home}"
+}
+
+# pgp_new_key <name> : a key without a passphrase in GNUPGHOME, an
+# ed25519 primary key and a cv25519 subkey to encrypt (fast to make, and
+# known to gpg 2.2 and later). Prints its fingerprint.
+pgp_new_key() {
+	local uid="sgf test $1 <$1@example.invalid>" out fp
+	out="$(gpg --batch --passphrase '' --quick-gen-key "${uid}" ed25519 cert never 2>&1)" ||
+		fail "gpg cannot make a key: ${out}"
+	# stderr: the note that gpg checks its trust database
+	fp="$(gpg --batch --with-colons --list-keys "<$1@example.invalid>" 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')"
+	[[ -n "${fp}" ]] || fail "gpg made no key for ${uid}"
+	out="$(gpg --batch --passphrase '' --quick-add-key "${fp}" cv25519 encr never 2>&1)" ||
+		fail "gpg cannot add a subkey: ${out}"
+	printf '%s\n' "${fp}"
+}
+
+# write_pgp_sops_yaml <fingerprint...> : catch-all rule, one key group
+# with these PGP keys
+write_pgp_sops_yaml() {
+	{
+		printf 'creation_rules:\n  - path_regex: .*\n    key_groups:\n      - pgp:\n'
+		printf '          - %s\n' "$@"
+	} >.sops.yaml
+}
+
 # git_init <dir> : a new repository whose first branch is main. Not only
 # through init.defaultBranch (sgf_test_setup): that came with git 2.28,
 # and older git names the branch master.
