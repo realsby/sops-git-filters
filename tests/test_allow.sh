@@ -177,12 +177,44 @@ test_allow_doc_services_of_every_key_type() {
 		"" "key services of a dotenv document with age and PGP keys"
 	assert_eq "$(printf 'A=1\n# a comment\n' | sgf_doc_services dotenv)" "" "key services of a plaintext dotenv file"
 
-	# Every entry counts, in key groups and outside them, each service once.
-	doc="$(sops_doc "$(key_list kms)"', "key_groups": [{'"$(key_list hc_vault)"', "age": []}, {'"$(key_list kms)"', '"$(key_list gcp_kms)"'}], "mac": "'"${ENC}"'", "shamir_threshold": 2, "version": "3.13.3"')"
+	# Every entry counts, each service once: in the lists of "sops" ...
+	doc="$(sops_doc "$(key_list kms)"', '"$(key_list hc_vault)"', '"$(key_list gcp_kms)"', "age": [{"enc": "x", "recipient": "age1qqqq"}], "mac": "'"${ENC}"'", "version": "3.13.3"')"
 	want="$(service_line kms)"$'\n'"$(service_line hc_vault)"$'\n'"$(service_line gcp_kms)"
+	assert_eq "$(printf '%s\n' "${doc}" | sgf_doc_services json)" "${want}" "key services of a json document with three lists"
+	doc="$(key_lines kms)"$'\n'"$(key_lines hc_vault)"$'\n'"$(key_lines gcp_kms)"
+	assert_eq "$(printf '%s\n' "${doc}" | sgf_doc_services dotenv)" "${want}" "key services of a dotenv document with three lists"
+	# ... and in key groups, in every group.
+	doc="$(sops_doc '"key_groups": [{'"$(key_list hc_vault)"', "age": []}, {'"$(key_list kms)"', '"$(key_list gcp_kms)"'}, {'"$(key_list kms)"'}], "mac": "'"${ENC}"'", "shamir_threshold": 2, "version": "3.13.3"')"
+	want="$(service_line hc_vault)"$'\n'"$(service_line kms)"$'\n'"$(service_line gcp_kms)"
 	assert_eq "$(printf '%s\n' "${doc}" | sgf_doc_services json)" "${want}" "key services of a json document with key groups"
-	doc="$(key_lines kms)"$'\n'"$(key_lines hc_vault | sed 's/^sops_/sops_key_groups__list_0__map_/')"$'\n'"$(key_lines kms | sed 's/^sops_/sops_key_groups__list_1__map_/')"$'\n'"$(key_lines gcp_kms | sed 's/^sops_/sops_key_groups__list_1__map_/')"
+	doc="$(key_lines hc_vault | sed 's/^sops_/sops_key_groups__list_0__map_/')"$'\n'"$(key_lines kms | sed 's/^sops_/sops_key_groups__list_1__map_/')"$'\n'"$(key_lines gcp_kms | sed 's/^sops_/sops_key_groups__list_1__map_/')"$'\n'"$(key_lines kms | sed 's/^sops_/sops_key_groups__list_2__map_/')"
 	assert_eq "$(printf '%s\n' "${doc}" | sgf_doc_services dotenv)" "${want}" "key services of a dotenv document with key groups"
+
+	# Keys in both places: sops reads only the lists of "sops" then, and
+	# never writes such a document. The check must not pass it on the
+	# strength of the lists alone: it names the entries of the key groups
+	# too, or it does not read the document at all. Either way sops is not
+	# started while one of them is off the list.
+	local rc
+	SGF_ALLOW="$(service_line kms)"
+	rc=0
+	sgf_services_refused json "$(sops_doc "$(key_list kms)"', "key_groups": [{'"$(key_list hc_vault)"'}], "mac": "'"${ENC}"'", "version": "3.13.3"')" >/dev/null || rc=$?
+	assert_ne "${rc}" "0" "status for a json document with an allowed key in the list and another in key_groups"
+	rc=0
+	sgf_services_refused json "$(sops_doc '"key_groups": [{'"$(key_list kms)"'}], '"$(key_list hc_vault)"', "mac": "'"${ENC}"'", "version": "3.13.3"')" >/dev/null || rc=$?
+	assert_ne "${rc}" "0" "status for a json document with an allowed key in key_groups and another in the list"
+	rc=0
+	sgf_services_refused dotenv "$(key_lines kms)"$'\n'"$(key_lines hc_vault | sed 's/^sops_/sops_key_groups__list_0__map_/')" >/dev/null || rc=$?
+	assert_ne "${rc}" "0" "status for a dotenv document with an allowed key in the list and another in key_groups"
+	rc=0
+	sgf_services_refused dotenv "$(key_lines kms | sed 's/^sops_/sops_key_groups__list_0__map_/')"$'\n'"$(key_lines hc_vault)" >/dev/null || rc=$?
+	assert_ne "${rc}" "0" "status for a dotenv document with an allowed key in key_groups and another in the list"
+	# Each half alone, with its key service on the list, passes.
+	is sgf_services_refused json "$(sops_doc "$(key_list kms)"', "mac": "'"${ENC}"'", "version": "3.13.3"')"
+	is sgf_services_refused json "$(sops_doc '"key_groups": [{'"$(key_list kms)"'}], "mac": "'"${ENC}"'", "version": "3.13.3"')"
+	is sgf_services_refused dotenv "$(key_lines kms)"
+	is sgf_services_refused dotenv "$(key_lines kms | sed 's/^sops_/sops_key_groups__list_0__map_/')"
+	SGF_ALLOW=""
 
 	# json that is not a SOPS document: no list, and a failure. sops must
 	# not be started on it.
