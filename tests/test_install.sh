@@ -311,48 +311,64 @@ test_install_exits_3_when_it_cannot_decrypt() {
 # An index git cannot read: install.sh said "no tracked files carry
 # filter=sops yet" and exited 0, and harden-permissions.sh "0 SOPS-managed
 # file(s) set to 600"; the secrets stayed ciphertext or 0644. A stand-in
-# git fails to list the managed files, as git does with such an index.
+# git fails to list the managed files, as git does with such an index:
+# at once, or after the first entry (a list cut short).
 test_install_fails_when_git_cannot_list_the_files() {
 	new_repo origin
 	printf 'A=1\n' >.env
-	git add .env
-	git commit -q -m "add .env"
+	printf 'B=2\n' >b.secret
+	git add .env b.secret
+	git commit -q -m "two secrets"
 	cd ..
 
 	fresh_clone origin clone
 	stub ../fakebin git <<'STUB'
 case " $* " in
 *" ls-files "*":(attr:filter=sops)"*)
+	if [[ "${SGF_STUB_MODE}" == "short" ]]; then
+		"${REAL}" "$@" | { IFS= read -r -d '' first && printf '%s\0' "${first}"; }
+	fi
 	echo "fatal: simulated ls-files failure" >&2
 	exit 128
 	;;
 esac
 exec "${REAL}" "$@"
 STUB
-	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
+	run env SGF_STUB_MODE=none PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
 	assert_eq "${RC}" "1" "install.sh exit status"
 	assert_contains "${OUT}" "simulated ls-files failure" "git's message"
-	assert_contains "${OUT}" "Error: cannot list the tracked files and their attributes" "install.sh message"
+	assert_contains "${OUT}" "Error: git could not list the tracked files and their attributes" "install.sh message"
 	assert_not_contains "${OUT}" "no tracked files carry" "install.sh message"
-	assert_contains "$(cat .env)" "ENC[AES256_GCM,data:" "working copy"
+	assert_contains "$(cat .env)" "ENC[AES256_GCM,data:" "working copy of .env"
 
-	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/harden-permissions.sh"
+	run env SGF_STUB_MODE=none PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/harden-permissions.sh"
 	assert_eq "${RC}" "1" "harden-permissions.sh exit status"
-	assert_contains "${OUT}" "Error: cannot list the tracked files and their attributes" "harden-permissions.sh message"
+	assert_contains "${OUT}" "Error: git could not list the tracked files and their attributes" "harden-permissions.sh message"
 	assert_not_contains "${OUT}" "SOPS-managed file(s)" "harden-permissions.sh message"
+
+	run env SGF_STUB_MODE=short PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
+	assert_eq "${RC}" "1" "install.sh exit status with a list cut short"
+	assert_contains "${OUT}" "Error: git could not list the tracked files and their attributes" "install.sh message with a list cut short"
+	assert_eq "$(cat .env)" "A=1" "the file git listed"
+	assert_contains "$(cat b.secret)" "ENC[AES256_GCM,data:" "the file git did not list"
+	run env SGF_STUB_MODE=short PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/harden-permissions.sh"
+	assert_eq "${RC}" "1" "harden-permissions.sh exit status with a list cut short"
 
 	run "${TOOL}/install.sh"
 	assert_eq "${RC}" "0" "install.sh exit status with a git that works"
-	assert_eq "$(cat .env)" "A=1" "working copy"
+	assert_eq "$(cat .env b.secret)" "$(printf 'A=1\nB=2')" "working copies"
 }
 
 # A fresh clone writes the ciphertext with the umask's mode (0644), and
-# the decryption pass of install.sh writes the plaintext into that file.
-# The file was readable by everyone until harden-permissions.sh ran, and
-# a hardening that failed went unnoticed (exit status 0). Here it fails:
-# the mode must already be closed, and the exit status is 3. (Where the
-# file system keeps no modes, assert_mode checks nothing; the rest runs.)
-test_install_closes_the_mode_before_it_writes_the_plaintext() {
+# the decryption pass of install.sh wrote the plaintext into that file.
+# Other users could read it until harden-permissions.sh ran, and a reader
+# who opened it before could read it after that too; a hardening that
+# failed went unnoticed (exit status 0). The plaintext now goes into a
+# new file of mode 0600. Here the hardening fails, and the exit status
+# is 3. (Where the file system keeps no modes, the mode checks and the
+# early reader are left out.)
+test_install_writes_the_plaintext_into_a_new_file() {
+	local held=""
 	new_repo origin
 	printf 'A=1\n' >.env
 	printf 'B=2\n' >run.secret
@@ -365,19 +381,28 @@ test_install_closes_the_mode_before_it_writes_the_plaintext() {
 	fresh_clone origin clone
 	assert_mode .env "644" "test fixture: mode of the checkout"
 	printf '#!/usr/bin/env bash\necho "harden-permissions.sh: simulated failure" >&2\nexit 1\n' >"${TOOL}/harden-permissions.sh"
+	if file_modes_work; then
+		exec 3<.env
+	fi
 	run "${TOOL}/install.sh"
+	if file_modes_work; then
+		held="$(cat <&3)"
+		exec 3<&-
+	fi
 	assert_eq "${RC}" "3" "install.sh exit status"
 	assert_contains "${OUT}" "simulated failure" "harden-permissions.sh ran"
 	assert_contains "${OUT}" "HARDENING OF FILE MODES FAILED" "install.sh report"
 	assert_eq "$(cat .env run.secret)" "$(printf 'A=1\nB=2')" "working copies"
 	assert_mode .env "600" "mode of .env"
 	assert_mode run.secret "700" "mode of the executable secret"
+	assert_not_contains "${held}" "A=1" "what a reader who opened .env before sees"
 	assert_eq "$(git status --porcelain -- .env run.secret)" "" "git status"
 }
 
-# chmod fails (a file you do not own): the plaintext is not written into
-# a file that others may read. A stand-in chmod refuses the change.
-test_install_does_not_decrypt_into_a_file_it_cannot_close() {
+# The new file cannot take the place of the working copy (a directory
+# you cannot write to): the file keeps the ciphertext and is listed. A
+# stand-in rm refuses to remove .env.
+test_install_leaves_the_ciphertext_when_it_cannot_replace_the_file() {
 	new_repo origin
 	printf 'A=1\n' >.env
 	printf 'B=2\n' >b.secret
@@ -386,16 +411,17 @@ test_install_does_not_decrypt_into_a_file_it_cannot_close() {
 	cd ..
 
 	fresh_clone origin clone
-	stub ../bin chmod <<'STUB'
-if [[ "$1" == "go-rwx" && "$2" == */.env ]]; then
-	echo "chmod: simulated failure" >&2
+	stub ../bin rm <<'STUB'
+if [[ "${!#}" == */.env ]]; then
+	echo "rm: simulated failure" >&2
 	exit 1
 fi
 exec "${REAL}" "$@"
 STUB
 	run env PATH="${PWD}/../bin:${PATH}" "${TOOL}/install.sh"
 	assert_eq "${RC}" "3" "install.sh exit status"
-	assert_contains "${OUT}" "NOT DECRYPTED: MODE NOT SET" "install.sh report"
+	assert_contains "${OUT}" "rm: simulated failure" "the message of rm"
+	assert_contains "${OUT}" "NOT DECRYPTED: FILE NOT REPLACED" "install.sh report"
 	assert_contains "${OUT}" "   - .env" "install.sh report"
 	assert_not_contains "${OUT}" "   - b.secret" "install.sh report"
 	assert_contains "$(cat .env)" "ENC[AES256_GCM,data:" "working copy of .env"

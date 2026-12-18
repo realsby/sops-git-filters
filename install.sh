@@ -96,15 +96,16 @@
 # ║       settings, and when git cannot list the tracked files.      ║
 # ║       Then .git/config holds them already, and                   ║
 # ║       .git/sops-git-filters/ the scripts, but no hooks were      ║
-# ║       installed and no file was decrypted.                       ║
+# ║       installed and no file was decrypted (in the second case:   ║
+# ║       none that git did not list).                               ║
 # ║    3  filters and hooks are in place, but files need attention:  ║
 # ║       tracked in plaintext, still stored in the other storage    ║
 # ║       format, not decrypted because sops could not (keys or      ║
 # ║       credentials missing), because the working copy is reached  ║
-# ║       through a symlink or a hard link or its mode could not be  ║
-# ║       changed, or holding NUL bytes; or harden-permissions.sh    ║
-# ║       failed, so the file modes may not be tightened. See the    ║
-# ║       lists printed at the end.                                  ║
+# ║       through a symlink or a hard link or could not be replaced, ║
+# ║       or holding NUL bytes; or harden-permissions.sh failed, so  ║
+# ║       the file modes may not be tightened. See the lists printed ║
+# ║       at the end.                                                ║
 # ║                                                                  ║
 # ║  Requires:                                                       ║
 # ║    - sops >= 3.12.1 on PATH                                      ║
@@ -433,16 +434,12 @@ fi
 # The loop reads the list through a process substitution, whose exit
 # status is lost. A list git could not give (an index it cannot read)
 # looked like "no tracked files carry filter=sops yet": exit status 0,
-# and every secret stayed as it was, ciphertext or mode 0644. So ask once
-# here, where the status counts, as preflight.sh does.
-if ! sgf_ls_managed "${TARGET_ROOT}" >/dev/null; then
-	echo "Error: cannot list the tracked files and their attributes (git's message is above)." >&2
-	echo "The settings in .git/config and the scripts under ${INSTALL_DIR} are in place," >&2
-	echo "but nothing else was done: no file was checked or decrypted, no file mode was" >&2
-	echo "tightened and no hooks were installed. Fix what git reports and re-run this script." >&2
-	exit 1
-fi
-MODE_NOT_SET=""
+# and every secret stayed as it was, ciphertext or mode 0644. So the
+# list ends in one more record, "listed", only when git succeeded; no
+# index entry looks like that. Without it, this script stops after the
+# loop.
+LISTED=0
+NOT_REPLACED=""
 FOUND_ANY=0
 PLAINTEXT_IN_GIT=""
 OTHER_FORMAT_IN_GIT=""
@@ -452,6 +449,10 @@ HOLDS_NUL_BYTES=""
 THROUGH_A_LINK=""
 previous_path=""
 while IFS= read -r -d '' record; do
+	if [[ "${record}" == "listed" ]]; then
+		LISTED=1
+		continue
+	fi
 	# "<mode> <object id> <stage>" TAB <path> (lib.sh). An unmerged path
 	# is listed once per stage; its first entry stands for it.
 	path="${record#*$'\t'}"
@@ -556,17 +557,23 @@ while IFS= read -r -d '' record; do
 			HOLDS_NUL_BYTES="${HOLDS_NUL_BYTES}   - ${path}"$'\n'
 			continue
 		fi
-		# The write keeps the mode of the working copy: the umask's mode
-		# of the checkout, 0644 on a default workstation, readable by
-		# everyone until the hardening below. Group and others lose their
-		# bits first (0600, or 0700 for a file tracked as executable);
-		# the hardening then sets the final mode (SOPS_FILE_MODE). A file
-		# whose mode cannot be changed (one you do not own) is not written.
-		if ! chmod go-rwx "${f}" 2>/dev/null; then
-			MODE_NOT_SET="${MODE_NOT_SET}   - ${path}"$'\n'
+		# The plaintext goes into a new file that takes the place of the
+		# working copy, not into the working copy: that one has the
+		# umask's mode of the checkout (0644 on a default workstation),
+		# and a chmod would not stop a reader who opened it before. The
+		# new file is created with mode 0600 (umask 077; set -C: only if
+		# nothing is there), 0700 for a file tracked as executable. The
+		# hardening below then sets the final mode (SOPS_FILE_MODE). When
+		# that fails (a directory you cannot write to), the ciphertext git
+		# holds goes back in its place, and the file is listed at the end.
+		if ! rm -f -- "${f}" ||
+			! (umask 077 && set -C && printf '%s' "${SGF_CONTENT}" >"${f}") ||
+			{ [[ "${index_mode}" == "100755" ]] && ! chmod u+x "${f}"; }; then
+			rm -f -- "${f}" 2>/dev/null || true
+			git -C "${TARGET_ROOT}" cat-file blob "${index_sha}" >"${f}" 2>/dev/null || true
+			NOT_REPLACED="${NOT_REPLACED}   - ${path}"$'\n'
 			continue
 		fi
-		printf '%s' "${SGF_CONTENT}" >"${f}"
 		# The write above bypassed git, so the index's cached stat still
 		# describes the ciphertext checkout, and git flags size deltas
 		# as "modified" without consulting filters. update-index re-runs
@@ -585,7 +592,15 @@ while IFS= read -r -d '' record; do
 			esac
 		done
 	fi
-done < <(sgf_ls_managed "${TARGET_ROOT}")
+done < <(sgf_ls_managed "${TARGET_ROOT}" && printf 'listed\0')
+
+if [[ "${LISTED}" -ne 1 ]]; then
+	echo "Error: git could not list the tracked files and their attributes (its message is above)." >&2
+	echo "The settings in .git/config and the scripts under ${INSTALL_DIR} are in place, but" >&2
+	echo "the files git did not list were not checked or decrypted, no file mode was tightened" >&2
+	echo "and no hooks were installed. Fix what git reports and re-run this script." >&2
+	exit 1
+fi
 
 if [[ "${FOUND_ANY}" -eq 0 ]]; then
 	echo "Note: no tracked files carry 'filter=sops' in .gitattributes yet." >&2
@@ -1048,23 +1063,22 @@ if [[ -n "${HOLDS_NUL_BYTES}" ]]; then
 	ATTENTION=1
 fi
 
-# Decrypted fine, but the plaintext would have been readable by others.
-if [[ -n "${MODE_NOT_SET}" ]]; then
+# Decrypted fine, but the new file could not take the working copy's place.
+if [[ -n "${NOT_REPLACED}" ]]; then
 	{
 		echo ""
 		echo "========================================================"
-		echo " NOT DECRYPTED: MODE NOT SET"
+		echo " NOT DECRYPTED: FILE NOT REPLACED"
 		echo "========================================================"
 		echo ""
-		echo " The working copy of these files holds the ciphertext git holds,"
-		echo " but chmod could not take the bits of group and others off it"
-		echo " (a file you do not own, say), so the plaintext was not written"
-		echo " into it:"
+		echo " The plaintext goes into a new file of mode 0600 that takes the"
+		echo " place of the working copy. For these files that failed (the"
+		echo " message is above: a directory you cannot write to, say), and"
+		echo " they hold the ciphertext git holds:"
 		echo ""
-		printf '%s' "${MODE_NOT_SET}"
+		printf '%s' "${NOT_REPLACED}"
 		echo ""
-		echo " Put a copy of your own in its place (cp, then mv over it) and"
-		echo " re-run this script."
+		echo " Fix what the message says and re-run this script."
 		echo "========================================================"
 	} >&2
 	ATTENTION=1

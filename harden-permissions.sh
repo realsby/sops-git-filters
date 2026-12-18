@@ -17,8 +17,8 @@
 # ║  the owner execute bit too (0700), so git sees no mode change.   ║
 # ║  SOPS_FILE_MODE may hold owner and group bits only; a refused    ║
 # ║  value still leaves the files at 0600 (0700) and exits 1. It     ║
-# ║  also exits 1, and changes nothing, when git cannot list the     ║
-# ║  tracked files.                                                  ║
+# ║  also exits 1 when git cannot list the tracked files; the files  ║
+# ║  it did not list keep their mode.                                ║
 # ║  A path that is a symlink, or lies in a symlinked directory, is  ║
 # ║  left alone: git does not follow it either.                      ║
 # ║  It is idempotent and safe to run often: install.sh runs it,     ║
@@ -110,16 +110,6 @@ EXEC_MODE="$((${plain_mode:0:1} | 1))${plain_mode:1}"
 # hands to the hooks, git would look for a file named like the pathspec,
 # and every secret would stay at the mode the checkout gave it.
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
-
-# The loop reads the list through a process substitution, whose exit
-# status is lost. A list git could not give (an index it cannot read)
-# looked like "0 SOPS-managed file(s) set to 600", with exit status 0,
-# and every secret kept its mode. Ask once here, where the status counts.
-# (The hooks ignore the exit status; git's message still shows.)
-if ! git -C "${TARGET_ROOT}" ls-files -s -z -- ':(attr:filter=sops)' >/dev/null; then
-	echo "Error: cannot list the tracked files and their attributes (git's message is above). No file mode was changed." >&2
-	exit 1
-fi
 hardened=0
 failed=0
 previous=""
@@ -145,7 +135,18 @@ below_a_symlink() {
 	return 1
 }
 
+# The loop reads the list through a process substitution, whose exit
+# status is lost. A list git could not give (an index it cannot read)
+# looked like "0 SOPS-managed file(s) set to 600", with exit status 0,
+# and every secret kept its mode. So the list ends in one more record,
+# "listed", only when git succeeded; no index entry looks like that.
+# (The hooks ignore the exit status; git's message and ours still show.)
+listed=0
 while IFS= read -r -d '' record; do
+	if [[ "${record}" == "listed" ]]; then
+		listed=1
+		continue
+	fi
 	# "<mode> <object id> <stage>" TAB <path>. An unmerged path is listed
 	# once per stage; the first entry decides.
 	path="${record#*$'\t'}"
@@ -175,7 +176,12 @@ while IFS= read -r -d '' record; do
 		failed=$((failed + 1))
 		echo "⚠  Could not chmod ${mode} ${path}" >&2
 	fi
-done < <(git -C "${TARGET_ROOT}" ls-files -s -z -- ':(attr:filter=sops)')
+done < <(git -C "${TARGET_ROOT}" ls-files -s -z -- ':(attr:filter=sops)' && printf 'listed\0')
+
+if [[ "${listed}" -ne 1 ]]; then
+	echo "Error: git could not list the tracked files and their attributes (its message is above). The files it did not list keep their mode." >&2
+	exit 1
+fi
 
 if [[ "${modes_kept}" == "no" ]]; then
 	if [[ "${QUIET}" -eq 0 ]]; then
