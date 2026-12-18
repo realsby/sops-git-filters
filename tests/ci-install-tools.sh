@@ -31,7 +31,7 @@ fi
 SOPS_VERSION="$1"
 DEST="$2"
 AGE_VERSION="1.4.0"
-PREK_VERSION="0.5.3"
+PREK_VERSION="0.6.1"
 
 # PREK_TARGET: the name prek gives the platform in its archive names. On
 # Linux the static (musl) build, which runs on any distribution, Alpine
@@ -68,11 +68,11 @@ pinned_sha256() {
 	age-1.4.0-darwin-arm64) echo 4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876 ;;
 	age-1.4.0-darwin-amd64) echo 1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade ;;
 	age-1.4.0-windows-amd64) echo 127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f ;;
-	prek-0.5.3-linux-amd64) echo d4eae1f31c0817d0a9bfa532d4bb66df60a8b01f121def002021915e826c3d1f ;;
-	prek-0.5.3-linux-arm64) echo ad3fe48802a02ec82286ab842c4a09a4e1db765e402f1fcc016f75b6929ec480 ;;
-	prek-0.5.3-darwin-arm64) echo 6006cc4e69cfc86d55f4e407ca60ba960a521befa54fece94038639b1f4de381 ;;
-	prek-0.5.3-darwin-amd64) echo 874f05d12e7cb672758295b5253dfd05aadad3c2bcaa42ae712b917294629b07 ;;
-	prek-0.5.3-windows-amd64) echo c15a5636bf93a3937507d8da2302b074b0946b3d35882471b002ea93586728d8 ;;
+	prek-0.6.1-linux-amd64) echo 438cfd5f6d9eb0e9159c62132e45bd988d352858ee60a0dc2d5edb47729d512e ;;
+	prek-0.6.1-linux-arm64) echo fd0c04a65fbfa32ad9be76de1ec8c22959dd7f1e2aab36718bfdd21ce5c50cc8 ;;
+	prek-0.6.1-darwin-arm64) echo eb5fbb30a3e66f0c574dc2aa2459151809a47c5263f9979f20a9a991036441e8 ;;
+	prek-0.6.1-darwin-amd64) echo c33d0ed219970ee3eb1bd0c3ff62743bf60bec29018addaaabb97a4bc02b1dfa ;;
+	prek-0.6.1-windows-amd64) echo 7dffc5584ae903ea91263cc9c4f79cd74a0bc1b7e568fad863991773a2f35aaf ;;
 	*) return 1 ;;
 	esac
 }
