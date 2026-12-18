@@ -329,3 +329,4 @@ jobs:
             test_layout_non_ascii_tool_path_outside_the_repo
             test_guard_blocks_a_merge_as_the_pre_merge_commit_hook
             test_precommit_guard_blocks_a_merge_in_a_clone_without_filters
+            test_precommit_guard_from_the_manifest_blocks_a_merge

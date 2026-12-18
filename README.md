@@ -238,9 +238,10 @@ repos:
     rev: v4.0.1
     hooks:
       - id: sops-encryption-guard
+        stages: [pre-commit, pre-merge-commit]
 ```
 
-This does **not** install the clean/smudge filters: files are not encrypted automatically, but plaintext commits are blocked. With `default_install_hook_types` as above, `pre-commit install` installs the guard as the pre-merge-commit hook too, so a merge that needs no manual step is checked as well; without it, only the pre-commit hook is installed.
+This does **not** install the clean/smudge filters: files are not encrypted automatically, but plaintext commits are blocked. With `stages` and `default_install_hook_types` as above, `pre-commit install` installs the guard as the pre-merge-commit hook too, so a merge that needs no manual step is checked as well. Without `default_install_hook_types`, only the pre-commit hook is installed. The `stages` line is needed with a tag whose manifest names `pre-commit` only (v4.0.1 and older).
 
 ## Setup walkthrough
 
@@ -648,7 +649,7 @@ tests/run.sh guard      # only the tests whose name contains "guard"
 
 Needs `git`, `sops` and `age-keygen` on PATH. Every test builds a throwaway repository with a throwaway age key. The runner restarts itself in an empty environment, so it reads nothing from your own git, sops or AWS configuration, and it never touches the network. `SGF_TOOL_DIR=<other checkout> tests/run.sh` runs the same tests against the scripts of another checkout, which is how a fix is shown to fail before and pass after. `SGF_AGE_KEYS=classic` or `pq` picks the kind of age key the tests make (X25519, or post-quantum, which needs age 1.3.0); not set, they take what `age-keygen` writes by itself.
 
-Three tests drive the [pre-commit](https://pre-commit.com) framework (or `prek`) and are skipped when neither is on PATH. `SGF_HOOK_RUNNER=prek` picks the one to use, and `SGF_NO_SKIP=1` turns a skipped test into a failure, except for the tests that `SGF_ALLOW_SKIP` names (test names, separated by spaces). A selection that matches no test fails too. A test of something the system at hand lacks skips itself: a git feature newer than that git, Unix file modes, symbolic links, a file name the file system cannot hold.
+Four tests drive the [pre-commit](https://pre-commit.com) framework (or `prek`) and are skipped when neither is on PATH. One of them takes the guard from `.pre-commit-hooks.yaml`, with this repository as a hook repository. `SGF_HOOK_RUNNER=prek` picks the one to use, and `SGF_NO_SKIP=1` turns a skipped test into a failure, except for the tests that `SGF_ALLOW_SKIP` names (test names, separated by spaces). A selection that matches no test fails too. A test of something the system at hand lacks skips itself: a git feature newer than that git, Unix file modes, symbolic links, a file name the file system cannot hold.
 
 CI (`.github/workflows/tests.yml`) runs shellcheck and the suite on Linux and macOS, with the oldest `sops` that `install.sh` accepts and with a current one, each with X25519 and with post-quantum age keys. It downloads `sops`, `age`, `prek` and shellcheck from their GitHub releases and checks each file against a SHA-256 pinned in the repository (`tests/ci-install-tools.sh`) before using it. The hook tests run there with that `prek`, and `SGF_NO_SKIP=1` is set: a test that skips itself fails the job. One more job sets `core.autocrlf=true`, adds this repository as a submodule of a new repository, runs `install.sh` from it and commits a secret with the guard as the pre-commit hook: it fails when a script is checked out with CRLF line endings.
 
