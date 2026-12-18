@@ -24,6 +24,9 @@
 # ║  kinds of key THIS file names, and what state git is in now      ║
 # ║  (it removed the working copy before it called the filter).      ║
 # ║                                                                  ║
+# ║  After a decryption it also removes what a merge or a re-key     ║
+# ║  that was killed left under the git directory (lib.sh).          ║
+# ║                                                                  ║
 # ║  The storage format comes from install.sh, as the first          ║
 # ║  argument in filter.sops.smudge. It is NOT read from             ║
 # ║  .sops-filter.conf here: git checks files out in the order of    ║
@@ -55,10 +58,14 @@ fi
 STORE_FORMAT="$1"
 FILENAME="$2"
 
-PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+# The top of the working tree, and the git directory of this worktree
+# (for the sweep below), from one call to git.
+LOCATIONS="$(git rev-parse --show-toplevel --absolute-git-dir 2>/dev/null)" || {
 	echo "ERROR: not inside a git repository" >&2
 	exit 1
 }
+PROJECT_ROOT="${LOCATIONS%%$'\n'*}"
+GIT_DIR_ABS="${LOCATIONS#*$'\n'}"
 
 if ! command -v sops >/dev/null 2>&1; then
 	echo "ERROR: sops not found on PATH — cannot decrypt ${FILENAME}" >&2
@@ -94,6 +101,11 @@ printf '%s' "${BLOB}" | sops decrypt "${DECRYPT_ARGS[@]}" \
 
 if [[ "${status}" -eq 0 ]]; then
 	sgf_warn_if_outdated "${SCRIPT_DIR}" "${PROJECT_ROOT}"
+	# What a merge or a re-key that was killed left under the git
+	# directory (lib.sh): a merge's holds plaintext. A checkout is the git
+	# command that comes next most often. When there is nothing, this
+	# starts no process.
+	sgf_sweep_work_dirs "${GIT_DIR_ABS}" >/dev/null 2>&1 || true
 	exit 0
 fi
 

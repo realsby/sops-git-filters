@@ -79,6 +79,9 @@
 # ║  modified: now and then a rebase stopped because of it. A        ║
 # ║  value already set in .git/config is left alone.                 ║
 # ║                                                                  ║
+# ║  What a merge or a re-key that was killed left under the git     ║
+# ║  directory of this worktree is removed, and named.               ║
+# ║                                                                  ║
 # ║  It also looks at what git already holds: a SOPS-managed file    ║
 # ║  whose blob in the index or in HEAD is not an encrypted SOPS     ║
 # ║  document was committed in plaintext (before the filter          ║
@@ -393,6 +396,23 @@ if [[ "$(git_effective --bool --get filter.sops.required)" != "true" ||
 	echo "but git uses the overriding entries. Not done yet: no hooks were installed and no file was decrypted." >&2
 	echo "Remove the overriding entries and re-run this script." >&2
 	exit 1
+fi
+
+# ── Work directories that a killed run left behind ────
+# A merge (merge-driver.sh) or a re-key (rekey.sh) that was killed leaves
+# its directory under the git directory of its worktree, with the
+# decrypted versions of a secret in a merge's case. Remove those of this
+# worktree whose run is over (lib.sh, sgf_sweep_work_dirs), and say so;
+# the smudge filter and the next merge do the same later.
+WORKTREE_GIT_DIR="$(git -C "${TARGET_ROOT}" rev-parse --absolute-git-dir)"
+sweep_failed=0
+REMOVED_WORK_DIRS="$(sgf_sweep_work_dirs "${WORKTREE_GIT_DIR}")" || sweep_failed=1
+while IFS= read -r removed; do
+	[[ -z "${removed}" ]] || echo "Removed ${removed}: a merge or re-key that was killed left it behind."
+done <<<"${REMOVED_WORK_DIRS}"
+if [[ "${sweep_failed}" -eq 1 ]]; then
+	echo "⚠  Could not remove a directory that a killed merge or re-key left behind in" >&2
+	echo "   ${WORKTREE_GIT_DIR} (sops-merge.* or sops-rekey.*). A merge's holds plaintext: remove it by hand." >&2
 fi
 
 # ── Ignore inode change times ────

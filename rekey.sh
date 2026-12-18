@@ -112,6 +112,12 @@ GIT_DIR_ABS="$(git rev-parse --absolute-git-dir)"
 WORK="$(mktemp -d "${GIT_DIR_ABS}/sops-rekey.XXXXXX")"
 trap 'rm -rf "${WORK}"' EXIT
 trap 'exit 1' HUP INT TERM
+# This run is alive as long as this process is. After kill -9 the
+# directory stays; the smudge filter, install.sh and the merge driver
+# remove it once this process is gone (lib.sh, sgf_sweep_work_dirs). A
+# SOPS-managed file named "pid" at the top would take the place of this
+# one: then the directory stays until it is a day old.
+printf '%s\n' "$$" >"${WORK}/pid"
 cp .sops.yaml "${WORK}/.sops.yaml"
 
 rekeyed=0

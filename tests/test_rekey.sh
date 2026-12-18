@@ -402,3 +402,47 @@ test_rekey_is_fast_with_many_tracked_files() {
 	assert_eq "$(stored .env | decrypt_as_b)" "A=1" "key B decrypts .env"
 	assert_eq "$(stored deploy.secret | decrypt_as_b)" "TOKEN=abc" "key B decrypts deploy.secret"
 }
+
+# rekey.sh records its process id, as the merge driver does. Killed with
+# kill -9 it cannot remove its directory; the next checkout does, since
+# that process is gone (audit SEC-009).
+test_rekey_killed_run_is_removed_by_the_next_checkout() {
+	new_repo repo
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	write_sops_yaml "${AGE_PUB_B}"
+	# A stand-in for sops that kills rekey.sh, by the process id in the
+	# directory of the .sops.yaml it is given, while it re-keys.
+	stub ../fakebin sops <<'STUB'
+case " $* " in
+*" updatekeys "*)
+	config=""
+	previous=""
+	for arg in "$@"; do
+		[[ "${previous}" != "--config" ]] || config="${arg}"
+		previous="${arg}"
+	done
+	pid="$(cat "$(dirname "${config}")/pid")"
+	printf '%s\n' "${pid}" >"${FAKE_SOPS_SEEN}"
+	kill -9 "${pid}"
+	exit 1
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+	run env PATH="${PWD}/../fakebin:${PATH}" FAKE_SOPS_SEEN="${PWD}/../seen" "${TOOL}/rekey.sh"
+	assert_ne "${RC}" "0" "rekey.sh exit status when it is killed"
+	case "$(cat ../seen)" in
+	"" | *[!0-9]*) fail "rekey.sh recorded no process id: [$(cat ../seen)]" ;;
+	esac
+	local gitdir left
+	gitdir="$(git rev-parse --absolute-git-dir)"
+	left="$(find "${gitdir}" -maxdepth 1 -name 'sops-rekey.*')"
+	[[ -n "${left}" && -f "${left}/.env" ]] || fail "test fixture: the killed run left no directory"
+
+	rm .env
+	run git checkout -- .env
+	assert_eq "${RC}" "0" "git checkout exit status"
+	[[ ! -e "${left}" ]] || fail "the directory of the killed rekey.sh is still there"
+}

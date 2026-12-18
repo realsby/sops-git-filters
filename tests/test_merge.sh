@@ -230,3 +230,93 @@ test_merge_leaves_no_plaintext_under_git_dir() {
 	assert_eq "$(ls -d .git/sops-merge.* 2>/dev/null || true)" "" "work directory removed"
 	assert_eq "$(find . -maxdepth 1 -name '.merge_file_*' | wc -l | tr -d ' ')" "0" "git's own temporary files removed"
 }
+
+# ── What a killed run left behind (audit SEC-009) ────
+# A merge or a re-key that was killed (kill -9, a power loss, an IDE that
+# kills its git) keeps its directory under the git directory: a merge's
+# holds the decrypted versions of the secret. Only the next merge removed
+# it, which may be months away. install.sh and the smudge filter remove it
+# too, once its process is gone; the directory of a run that is alive, or
+# just starting, stays.
+
+# runs_left_behind <git dir> : for each kind of work directory, one of a
+# run that is over (with "plaintext"), one of a run that is alive, one
+# without a process id yet and one from years ago. Sets LIVE_PID, the
+# process that stands for the run that is alive: kill it at the end.
+LIVE_PID=""
+runs_left_behind() {
+	local gone prefix
+	sleep 60 &
+	LIVE_PID=$!
+	(:) &
+	gone=$!
+	wait "${gone}"
+	for prefix in sops-merge sops-rekey; do
+		mkdir "$1/${prefix}.DEAD01" "$1/${prefix}.LIVE01" "$1/${prefix}.NEW001" "$1/${prefix}.OLD001"
+		printf '%s\n' "${gone}" >"$1/${prefix}.DEAD01/pid"
+		printf 'A=what a killed run left\n' >"$1/${prefix}.DEAD01/base"
+		printf '%s\n' "${LIVE_PID}" >"$1/${prefix}.LIVE01/pid"
+		printf 'A=the run is still reading this\n' >"$1/${prefix}.LIVE01/ours"
+		touch -t 202001010000 "$1/${prefix}.OLD001"
+	done
+}
+
+# assert_swept <git dir> <who> : what runs_left_behind made, after a sweep
+assert_swept() {
+	local prefix
+	for prefix in sops-merge sops-rekey; do
+		[[ ! -e "$1/${prefix}.DEAD01" ]] || fail "$2: what a run that is over left is still there (${prefix})"
+		[[ ! -e "$1/${prefix}.OLD001" ]] || fail "$2: a directory from years ago is still there (${prefix})"
+		[[ -f "$1/${prefix}.LIVE01/ours" ]] || fail "$2: the files of a run that is alive were removed (${prefix})"
+		[[ -d "$1/${prefix}.NEW001" ]] || fail "$2: the directory of a run that is starting was removed (${prefix})"
+	done
+}
+
+test_merge_install_removes_what_a_killed_run_left_behind() {
+	merge_repo json
+	local gitdir
+	gitdir="$(git rev-parse --absolute-git-dir)"
+	runs_left_behind "${gitdir}"
+
+	run "${TOOL}/install.sh"
+	local first_rc="${RC}" first="${OUT}"
+	run "${TOOL}/install.sh"
+	kill "${LIVE_PID}" 2>/dev/null || true
+	assert_not_contains "${OUT}" "Removed" "a second run of install.sh"
+	RC="${first_rc}"
+	OUT="${first}"
+	assert_eq "${RC}" "0" "install.sh exit status"
+	assert_swept "${gitdir}" "install.sh"
+	assert_contains "${OUT}" "sops-merge.DEAD01: a merge or re-key that was killed left it behind" "install.sh names what it removed"
+	assert_contains "${OUT}" "sops-rekey.DEAD01: a merge or re-key that was killed left it behind" "install.sh names what it removed"
+	assert_contains "${OUT}" "sops-merge.OLD001: a merge or re-key that was killed left it behind" "install.sh names what it removed"
+	assert_not_contains "${OUT}" "LIVE01" "install.sh output"
+	assert_not_contains "${OUT}" "NEW001" "install.sh output"
+}
+
+test_merge_a_checkout_removes_what_a_killed_run_left_behind() {
+	merge_repo json
+	local gitdir
+	gitdir="$(git rev-parse --absolute-git-dir)"
+	runs_left_behind "${gitdir}"
+
+	rm .env
+	run git checkout -- .env
+	kill "${LIVE_PID}" 2>/dev/null || true
+	assert_eq "${RC}" "0" "git checkout exit status"
+	assert_eq "${OUT}" "" "git checkout output"
+	assert_eq "$(cat .env)" $'A=1\nB=2\nC=3' "working copy"
+	assert_swept "${gitdir}" "the smudge filter"
+
+	# Each worktree has its own git directory, and its runs make theirs
+	# there: a checkout sweeps the one of its worktree.
+	git worktree add ../linked -b linked >/dev/null
+	cd ../linked || exit 1
+	gitdir="$(git rev-parse --absolute-git-dir)"
+	runs_left_behind "${gitdir}"
+	rm .env
+	run git checkout -- .env
+	kill "${LIVE_PID}" 2>/dev/null || true
+	assert_eq "${RC}" "0" "git checkout exit status in a linked worktree"
+	assert_swept "${gitdir}" "the smudge filter in a linked worktree"
+}
