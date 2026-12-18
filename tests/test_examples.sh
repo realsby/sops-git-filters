@@ -87,7 +87,8 @@ test_examples_name_the_version_of_lib_sh() {
 	for check in "README.md:checkout " "README.md:sops-git-filters " "README.md:rev: " ".pre-commit-hooks.yaml:rev: "; do
 		file="${check%%:*}"
 		prefix="${check#*:}"
-		tags="$(grep -Eo -- "${prefix}v[0-9]+\.[0-9]+\.[0-9]+" "${SGF_TOOL_DIR}/${file}" | sed "s/^${prefix}//" | sort -u)"
+		# The whole word after the prefix: v4.0.1-rc1 is another tag.
+		tags="$(grep -Eo -- "${prefix}v[^[:space:]\"']+" "${SGF_TOOL_DIR}/${file}" | sed "s/^${prefix}//" | sort -u)"
 		assert_eq "${tags}" "v${version}" "the tags that ${file} names after '${prefix}'"
 	done
 
