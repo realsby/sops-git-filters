@@ -146,10 +146,10 @@ jobs:
           "${tool}/encryption-guard.sh"
 
   # The action of action.yml, from this checkout (uses: ./), the way a
-  # consuming repository runs it after actions/checkout. It must pass a
-  # repository whose secret the clean filter encrypted, and fail a clone
-  # of it where a plaintext secret was committed without the filters.
-  # Not a required check.
+  # consuming repository runs it after actions/checkout. In a clone of a
+  # repository whose secret the clean filter encrypted, it must pass;
+  # after a plaintext secret was committed there without the filters, the
+  # same step on the same clone must fail. Not a required check.
   action:
     name: guard action (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -177,7 +177,7 @@ jobs:
             temp="$(cygpath -u "${temp}")"
           fi
           tests/ci-install-tools.sh "${SOPS_VERSION}" "${temp}/tools"
-      - name: Make a repository with an encrypted secret, and a clone with a plaintext one
+      - name: Make a repository with an encrypted secret, and a clone of it
         run: |
           tool="${PWD}"
           temp="${RUNNER_TEMP}"
@@ -198,23 +198,30 @@ jobs:
           git commit -q -m "an encrypted secret"
           git cat-file blob HEAD:.env | grep -q 'ENC\[AES256_GCM,'
 
-          # A clone where install.sh never ran: git add stores plaintext.
-          git clone -q "${temp}/encrypted" "${temp}/plaintext"
-          cd "${temp}/plaintext"
+          # A clone where install.sh never ran, as a teammate's.
+          git clone -q "${temp}/encrypted" "${temp}/clone"
+      - name: The action passes the clone with the encrypted secret
+        uses: ./
+        with:
+          working-directory: ${{ runner.temp }}/clone
+      - name: Commit a plaintext secret in the clone, without the filters
+        run: |
+          clone="${RUNNER_TEMP}/clone"
+          if command -v cygpath >/dev/null 2>&1; then
+            clone="$(cygpath -u "${clone}")"
+          fi
+          cd "${clone}"
+          # No filter is configured here: git add stores plaintext.
           printf 'TOKEN=not-a-real-secret\n' >prod.env
           git add prod.env
           git commit -q -m "a plaintext secret"
           git cat-file blob HEAD:prod.env | grep -qx 'TOKEN=not-a-real-secret'
-      - name: The action passes the repository with the encrypted secret
-        uses: ./
-        with:
-          working-directory: ${{ runner.temp }}/encrypted
-      - name: The action fails the clone with the plaintext secret
+      - name: The action fails the same clone now
         id: plaintext
         continue-on-error: true
         uses: ./
         with:
-          working-directory: ${{ runner.temp }}/plaintext
+          working-directory: ${{ runner.temp }}/clone
       - name: Check that the step above failed
         env:
           OUTCOME: ${{ steps.plaintext.outcome }}
