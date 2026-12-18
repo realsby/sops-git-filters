@@ -230,3 +230,165 @@ test_merge_leaves_no_plaintext_under_git_dir() {
 	assert_eq "$(ls -d .git/sops-merge.* 2>/dev/null || true)" "" "work directory removed"
 	assert_eq "$(find . -maxdepth 1 -name '.merge_file_*' | wc -l | tr -d ' ')" "0" "git's own temporary files removed"
 }
+
+# ── What a killed run left behind (audit SEC-009) ────
+# A merge or a re-key that was killed (kill -9, a power loss, an IDE that
+# kills its git) keeps its directory under the git directory: a merge's
+# holds the decrypted versions of the secret. Only the next merge removed
+# it, which may be months away. install.sh and the smudge filter remove it
+# too, once its process is gone; the directory of a run that is alive, or
+# just starting, stays.
+
+# runs_left_behind <git dir> : for each kind of work directory, one of a
+# run that is over (with "plaintext"), one of a run that is alive, one
+# without a process id yet and one from years ago. Sets LIVE_PID, the
+# process that stands for the run that is alive: kill it at the end. The
+# pid files hold the process id alone, as releases before 4.1.0 wrote
+# them; test_merge_sweep_keeps_what_a_running_run_may_still_use writes
+# those of today.
+LIVE_PID=""
+runs_left_behind() {
+	local gone prefix
+	sleep 60 &
+	LIVE_PID=$!
+	(:) &
+	gone=$!
+	wait "${gone}"
+	for prefix in sops-merge sops-rekey; do
+		mkdir "$1/${prefix}.DEAD01" "$1/${prefix}.LIVE01" "$1/${prefix}.NEW001" "$1/${prefix}.OLD001"
+		printf '%s\n' "${gone}" >"$1/${prefix}.DEAD01/pid"
+		printf 'A=what a killed run left\n' >"$1/${prefix}.DEAD01/base"
+		printf '%s\n' "${LIVE_PID}" >"$1/${prefix}.LIVE01/pid"
+		printf 'A=the run is still reading this\n' >"$1/${prefix}.LIVE01/ours"
+		touch -t 202001010000 "$1/${prefix}.OLD001"
+	done
+}
+
+# assert_swept <git dir> <who> : what runs_left_behind made, after a sweep
+assert_swept() {
+	local prefix
+	for prefix in sops-merge sops-rekey; do
+		[[ ! -e "$1/${prefix}.DEAD01" ]] || fail "$2: what a run that is over left is still there (${prefix})"
+		[[ ! -e "$1/${prefix}.OLD001" ]] || fail "$2: a directory from years ago is still there (${prefix})"
+		[[ -f "$1/${prefix}.LIVE01/ours" ]] || fail "$2: the files of a run that is alive were removed (${prefix})"
+		[[ -d "$1/${prefix}.NEW001" ]] || fail "$2: the directory of a run that is starting was removed (${prefix})"
+	done
+}
+
+test_merge_install_removes_what_a_killed_run_left_behind() {
+	merge_repo json
+	local gitdir
+	gitdir="$(git rev-parse --absolute-git-dir)"
+	runs_left_behind "${gitdir}"
+
+	run "${TOOL}/install.sh"
+	local first_rc="${RC}" first="${OUT}"
+	run "${TOOL}/install.sh"
+	kill "${LIVE_PID}" 2>/dev/null || true
+	assert_not_contains "${OUT}" "Removed" "a second run of install.sh"
+	RC="${first_rc}"
+	OUT="${first}"
+	assert_eq "${RC}" "0" "install.sh exit status"
+	assert_swept "${gitdir}" "install.sh"
+	assert_contains "${OUT}" "sops-merge.DEAD01: a merge or re-key that was killed left it behind" "install.sh names what it removed"
+	assert_contains "${OUT}" "sops-rekey.DEAD01: a merge or re-key that was killed left it behind" "install.sh names what it removed"
+	assert_contains "${OUT}" "sops-merge.OLD001: a merge or re-key that was killed left it behind" "install.sh names what it removed"
+	assert_not_contains "${OUT}" "LIVE01" "install.sh output"
+	assert_not_contains "${OUT}" "NEW001" "install.sh output"
+}
+
+test_merge_a_checkout_removes_what_a_killed_run_left_behind() {
+	merge_repo json
+	local gitdir
+	gitdir="$(git rev-parse --absolute-git-dir)"
+	runs_left_behind "${gitdir}"
+
+	rm .env
+	run git checkout -- .env
+	kill "${LIVE_PID}" 2>/dev/null || true
+	assert_eq "${RC}" "0" "git checkout exit status"
+	assert_eq "${OUT}" "" "git checkout output"
+	assert_eq "$(cat .env)" $'A=1\nB=2\nC=3' "working copy"
+	assert_swept "${gitdir}" "the smudge filter"
+
+	# Each worktree has its own git directory, and its runs make theirs
+	# there: a checkout sweeps the one of its worktree.
+	git worktree add ../linked -b linked >/dev/null
+	cd ../linked || exit 1
+	gitdir="$(git rev-parse --absolute-git-dir)"
+	runs_left_behind "${gitdir}"
+	rm .env
+	run git checkout -- .env
+	kill "${LIVE_PID}" 2>/dev/null || true
+	assert_eq "${RC}" "0" "git checkout exit status in a linked worktree"
+	assert_swept "${gitdir}" "the smudge filter in a linked worktree"
+}
+
+# minutes_ago <n> : the local time <n> minutes ago, as touch -t takes it
+# (GNU and busybox date, then BSD date)
+minutes_ago() {
+	local t=$(($(date +%s) - $1 * 60))
+	date -d "@${t}" +%Y%m%d%H%M 2>/dev/null || date -r "${t}" +%Y%m%d%H%M
+}
+
+# The process id decides, as long as it can be asked here. A run may block
+# for hours (a prompt of gpg or of a key service left open, a laptop
+# asleep): an hour alone is no reason to remove its files.
+test_merge_sweep_keeps_what_a_running_run_may_still_use() {
+	merge_repo json
+	local gitdir live gone prefix eperm=0
+	gitdir="$(git rev-parse --absolute-git-dir)"
+	sleep 60 &
+	live=$!
+	(:) &
+	gone=$!
+	wait "${gone}"
+	for prefix in sops-merge sops-rekey; do
+		# Alive for two hours: kept.
+		mkdir "${gitdir}/${prefix}.LIVE02"
+		printf '%s %s %s\n' "${live}" "${HOSTNAME}" "${OSTYPE}" >"${gitdir}/${prefix}.LIVE02/pid"
+		touch -t "$(minutes_ago 120)" "${gitdir}/${prefix}.LIVE02"
+		# "Alive" for two days: by now that process id may be another
+		# process's. Removed.
+		mkdir "${gitdir}/${prefix}.LIVE03"
+		printf '%s %s %s\n' "${live}" "${HOSTNAME}" "${OSTYPE}" >"${gitdir}/${prefix}.LIVE03/pid"
+		touch -t "$(minutes_ago 2880)" "${gitdir}/${prefix}.LIVE03"
+		# Gone, on this host: removed.
+		mkdir "${gitdir}/${prefix}.DEAD02"
+		printf '%s %s %s\n' "${gone}" "${HOSTNAME}" "${OSTYPE}" >"${gitdir}/${prefix}.DEAD02/pid"
+		# A run of another host (a container, a second machine on a shared
+		# file system): its process id means nothing here. Kept.
+		mkdir "${gitdir}/${prefix}.OTHER1"
+		printf '%s another-host %s\n' "${gone}" "${OSTYPE}" >"${gitdir}/${prefix}.OTHER1/pid"
+		# Of another kind of system (WSL seen from Git Bash): kept.
+		mkdir "${gitdir}/${prefix}.OTHER2"
+		printf '%s %s another-system\n' "${gone}" "${HOSTNAME}" >"${gitdir}/${prefix}.OTHER2/pid"
+		# No process id, two hours old: a merge never takes that long to
+		# start; a re-key of before 4.1.0 wrote none, and may run longer.
+		mkdir "${gitdir}/${prefix}.NOPID1"
+		touch -t "$(minutes_ago 120)" "${gitdir}/${prefix}.NOPID1"
+	done
+	# A process kill -0 may not signal (another user's): running. Where
+	# process 1 is one, it stands for it.
+	if [[ "$(kill -0 1 2>&1)" == *"not permitted"* ]]; then
+		eperm=1
+		mkdir "${gitdir}/sops-merge.EPERM1"
+		printf '1 %s %s\n' "${HOSTNAME}" "${OSTYPE}" >"${gitdir}/sops-merge.EPERM1/pid"
+	fi
+
+	run "${TOOL}/install.sh"
+	kill "${live}" 2>/dev/null || true
+	assert_eq "${RC}" "0" "install.sh exit status"
+	for prefix in sops-merge sops-rekey; do
+		[[ -d "${gitdir}/${prefix}.LIVE02" ]] || fail "the directory of a run alive for two hours was removed (${prefix})"
+		[[ ! -e "${gitdir}/${prefix}.LIVE03" ]] || fail "a directory two days old is still there (${prefix})"
+		[[ ! -e "${gitdir}/${prefix}.DEAD02" ]] || fail "what a run that is over left is still there (${prefix})"
+		[[ -d "${gitdir}/${prefix}.OTHER1" ]] || fail "the directory of a run of another host was removed (${prefix})"
+		[[ -d "${gitdir}/${prefix}.OTHER2" ]] || fail "the directory of a run of another system was removed (${prefix})"
+	done
+	[[ ! -e "${gitdir}/sops-merge.NOPID1" ]] || fail "a merge directory without a process id, two hours old, is still there"
+	[[ -d "${gitdir}/sops-rekey.NOPID1" ]] || fail "a re-key directory without a process id, two hours old, was removed"
+	if [[ "${eperm}" -eq 1 ]]; then
+		[[ -d "${gitdir}/sops-merge.EPERM1" ]] || fail "the directory of a process kill -0 may not signal was removed"
+	fi
+}

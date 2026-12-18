@@ -1366,3 +1366,95 @@ sgf_cache_sweep() {
 	fi
 	[[ "${#old[@]}" -eq 0 ]] || rm -f -- "${old[@]}"
 }
+
+# ── What a killed run left under the git directory ────────────────
+# The merge driver keeps the three decrypted versions of a secret in
+# <git dir>/sops-merge.XXXXXX while it runs, and rekey.sh the ciphertext
+# it re-keys, with a copy of .sops.yaml, in <git dir>/sops-rekey.XXXXXX.
+# Both remove their directory when they exit, also on HUP, INT and TERM.
+# After kill -9, a power loss or an IDE that kills its git, it stays: in
+# the merge driver's case plaintext, which then travels with every copy
+# and backup of .git/ (audit SEC-009). The merge driver, install.sh and
+# the smudge filter remove what such a run left behind, in the git
+# directory of the worktree at hand: each worktree has its own, and that
+# is where its runs make theirs.
+#
+# sgf_left_behind <directory> <minutes> : true when the run that made the
+# directory is over. Right after it made the directory, a run writes into
+# its file "pid" one line: its process id, the host name and the OSTYPE
+# of its bash (sgf_work_dir_owner). The run is over when
+#   - that process is gone: kill -0 says "No such process" (it sends no
+#     signal, it only asks), on the same host and the same kind of
+#     system. Any other answer ("Operation not permitted", a process of
+#     a sandbox) counts as running;
+#   - or the directory is older than a day (its modification time): a
+#     process id that was given to another process since keeps a
+#     directory up to that long, and so does a process that cannot be
+#     asked here (a run in a container or on another host that shares
+#     the working tree, a run of WSL seen from Git Bash);
+#   - or, without a process id (a run that is starting, or the pid file
+#     of a release before 4.1.0 for rekey.sh), the directory is older
+#     than <minutes>.
+# A run that is alive is never taken for one that is over, except by a
+# bash that cannot see its process and still has the same host name and
+# OSTYPE: two Git Bash installations side by side on Windows (each MSYS2
+# runtime has its own process ids), or a container started with the
+# host's name. That run then fails (the merge driver cannot read its
+# files), and nothing is written anywhere else. A directory of another
+# user is never taken.
+sgf_left_behind() {
+	local pid="" host="" kind="" rest="" answer
+	[[ -d "$1" && ! -L "$1" && -O "$1" ]] || return 1
+	if [[ -f "$1/pid" && ! -L "$1/pid" ]]; then
+		IFS=' ' read -r pid host kind rest 2>/dev/null <"$1/pid" || true
+	fi
+	case "${pid}" in
+	"" | *[!0-9]*)
+		[[ -n "$(find "$1" -maxdepth 0 -mmin "+$2" 2>/dev/null)" ]]
+		return
+		;;
+	esac
+	# A pid file of before 4.1.0 holds the process id alone.
+	if [[ (-z "${host}" || "${host}" == "${HOSTNAME:-}") && (-z "${kind}" || "${kind}" == "${OSTYPE:-}") ]] &&
+		! answer="$(kill -0 "${pid}" 2>&1)"; then
+		case "${answer}" in
+		*"No such process"*) return 0 ;;
+		esac
+	fi
+	[[ -n "$(find "$1" -maxdepth 0 -mmin +1440 2>/dev/null)" ]]
+}
+
+# sgf_work_dir_owner : the line a run writes into the file "pid" of its
+# work directory (sgf_left_behind). Bash variables only.
+sgf_work_dir_owner() {
+	printf '%s %s %s\n' "$$" "${HOSTNAME:-}" "${OSTYPE:-}"
+}
+
+# sgf_sweep_left_behind <git dir> <prefix> <minutes> : removes each
+# directory <git dir>/<prefix>.XXXXXX whose run is over
+# (sgf_left_behind) and prints its path. Bash alone looks for them: when
+# there is none, no process is started. Returns 1 when one could not be
+# removed (it is not printed then).
+sgf_sweep_left_behind() {
+	local dir status=0
+	for dir in "$1/$2".??????; do
+		sgf_left_behind "${dir}" "$3" || continue
+		if rm -rf -- "${dir}" 2>/dev/null; then
+			printf '%s\n' "${dir}"
+		else
+			status=1
+		fi
+	done
+	return "${status}"
+}
+
+# sgf_sweep_work_dirs <git dir> : both kinds. The limit for a directory
+# without a process id: a merge of one file never takes an hour to start;
+# a re-key of before 4.1.0 wrote no process id, it may run for more than
+# an hour, and what it leaves is ciphertext: a day.
+sgf_sweep_work_dirs() {
+	local status=0
+	sgf_sweep_left_behind "$1" sops-merge 60 || status=1
+	sgf_sweep_left_behind "$1" sops-rekey 1440 || status=1
+	return "${status}"
+}
