@@ -104,7 +104,6 @@ test_check_a_copy_behind_by_version() {
 	assert_eq "${RC}" "1" "check.sh exit status"
 	assert_contains "${OUT}" "FAIL  copy        installed=${installed} checkout=99.0.0" "copy"
 	assert_contains "${OUT}" "lib.sh differs from the checkout" "copy"
-	assert_contains "${OUT}" "INSTALLED does not record this checkout and its version" "copy"
 	assert_contains "${OUT}" "Run install.sh from this checkout" "what to do"
 	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: fail copy" "the last line"
 
@@ -143,6 +142,23 @@ test_check_the_same_version_with_other_content() {
 	"${TOOL}/install.sh" >/dev/null
 	check_clone
 	assert_eq "${RC}" "0" "check.sh exit status after install.sh"
+
+	# The same scripts in another checkout of the tool (a second clone):
+	# git runs them, but INSTALLED names the first one. A warning.
+	cp -R "${TOOL}" ../other-checkout
+	run ../other-checkout/check.sh
+	assert_eq "${RC}" "0" "check.sh exit status from another checkout with the same scripts"
+	assert_contains "${OUT}" "warn  copy        installed=$(tool_version) checkout=$(tool_version): git runs the scripts of this checkout, but INSTALLED records another checkout" "copy"
+
+	# Scripts that others can change see the plaintext.
+	if file_modes_work; then
+		chmod g+w "$(installed_dir)/clean-filter.sh"
+		check_clone
+		assert_eq "${RC}" "1" "check.sh exit status with a script others can write"
+		assert_contains "${OUT}" "but others can change them" "copy"
+		assert_contains "${OUT}" "others can change the scripts git runs, which see the plaintext: /clean-filter.sh" "copy"
+		chmod g-w "$(installed_dir)/clean-filter.sh"
+	fi
 }
 
 # ── The settings git uses ────
@@ -154,7 +170,7 @@ test_check_the_settings_git_uses() {
 	# From another config file, for this run only: git uses it all the same.
 	run env_with_config filter.sops.clean cat "${TOOL}/check.sh"
 	assert_eq "${RC}" "1" "check.sh exit status with filter.sops.clean from the environment"
-	assert_contains "${OUT}" "filter.sops.clean is 'cat', install.sh writes '${INSTALLED_CMD_PREFIX}/clean-filter.sh %f'" "settings"
+	assert_contains "${OUT}" "filter.sops.clean is 'cat' (command line:), install.sh writes '${INSTALLED_CMD_PREFIX}/clean-filter.sh %f'" "settings"
 	run env_with_config filter.sops.process cat "${TOOL}/check.sh"
 	assert_eq "${RC}" "1" "check.sh exit status with filter.sops.process"
 	assert_contains "${OUT}" "filter.sops.process is set" "settings"
@@ -162,7 +178,7 @@ test_check_the_settings_git_uses() {
 	git config --local filter.sops.required false
 	check_clone
 	assert_eq "${RC}" "1" "check.sh exit status with filter.sops.required=false"
-	assert_contains "${OUT}" "filter.sops.required is 'false', install.sh writes 'true'" "settings"
+	assert_contains "${OUT}" "filter.sops.required is 'false' (file:.git/config), install.sh writes 'true'" "settings"
 	"${TOOL}/install.sh" >/dev/null
 
 	# The storage format is part of the smudge command.
@@ -176,7 +192,7 @@ test_check_the_settings_git_uses() {
 	assert_contains "${OUT}" "invalid SOPS_STORE_FORMAT 'yaml'" "settings"
 }
 
-test_check_sops_missing_or_too_old() {
+test_check_sops_too_old() {
 	new_repo repo
 	stub ../fakebin sops <<'STUB'
 case " $* " in
@@ -235,7 +251,7 @@ test_check_the_hooks() {
 	check_clone
 	assert_eq "${RC}" "0" "check.sh exit status with a hook of another tool"
 	assert_contains "${OUT}" "warn  hooks" "hooks"
-	assert_contains "${OUT}" "hooks of another tool that do not run the installed harden-permissions.sh: post-rewrite" "hooks"
+	assert_contains "${OUT}" "hooks of another tool (or symlinks, or not files) that do not run the installed harden-permissions.sh, or are not executable: post-rewrite" "hooks"
 	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: warn hooks" "the last line"
 	# shellcheck disable=SC2016  # the line install.sh prints
 	printf '"$(git rev-parse --git-common-dir)"/sops-git-filters/harden-permissions.sh --quiet || true\n' >>"${hooks}/post-rewrite"
@@ -248,8 +264,27 @@ test_check_the_hooks() {
 	check_clone
 	assert_contains "${OUT}" "warn  hooks" "hooks with the line in a comment"
 
+	# A hook of another tool with the line, but not executable, and a
+	# symlink that leads nowhere: install.sh leaves both alone, so they
+	# are warnings, not failures it could never clear.
+	if file_modes_work; then
+		# shellcheck disable=SC2016  # the line install.sh prints
+		printf '#!/bin/sh\n"$(git rev-parse --git-common-dir)"/sops-git-filters/harden-permissions.sh --quiet || true\n' >"${hooks}/post-rewrite"
+		chmod -x "${hooks}/post-rewrite"
+		check_clone
+		assert_eq "${RC}" "0" "check.sh exit status with a hook of another tool that is not executable"
+		assert_contains "${OUT}" "warn  hooks" "hooks"
+	fi
+	if symlinks_work; then
+		rm -f "${hooks}/post-rewrite"
+		ln -s "${PWD}/../nowhere" "${hooks}/post-rewrite"
+		check_clone
+		assert_eq "${RC}" "0" "check.sh exit status with a symlink that leads nowhere"
+		assert_contains "${OUT}" "hooks of another tool (or symlinks, or not files) that do not run the installed harden-permissions.sh, or are not executable: post-rewrite" "hooks"
+	fi
+
 	# Git does not run a hook that is not executable.
-	rm "${hooks}/post-rewrite"
+	rm -f "${hooks}/post-rewrite"
 	"${TOOL}/install.sh" >/dev/null
 	if file_modes_work; then
 		chmod -x "${hooks}/post-checkout"
@@ -275,7 +310,18 @@ test_check_hooks_in_a_shared_directory() {
 	assert_contains "${OUT}" "missing: post-checkout post-merge post-rewrite post-applypatch post-commit" "hooks"
 	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: warn hooks" "the last line"
 
+	# The hooks install.sh writes, copied there by hand: install.sh takes
+	# them out of a shared directory, so they are no answer.
 	local name
+	for name in post-checkout post-merge post-rewrite post-applypatch post-commit; do
+		# shellcheck disable=SC2016  # expanded by the inner bash
+		bash -c '. "$1/lib.sh" && sgf_hook_text "$2"' _ "${TOOL}" "${name}" >"${SHARED}/${name}"
+		chmod +x "${SHARED}/${name}"
+	done
+	check_clone
+	assert_eq "${RC}" "0" "check.sh exit status"
+	assert_contains "${OUT}" "written by install.sh, which removes them from a directory other repositories use: post-checkout" "hooks"
+
 	for name in post-checkout post-merge post-rewrite post-applypatch post-commit; do
 		# shellcheck disable=SC2016  # the line install.sh prints
 		printf '#!/bin/sh\nh="$(git rev-parse --git-common-dir 2>/dev/null)/sops-git-filters/harden-permissions.sh"; [ -x "$h" ] && "$h" --quiet || true\n' >"${SHARED}/${name}"
@@ -319,6 +365,12 @@ test_check_install_and_preflight_name_local_attribute_lines() {
 	assert_contains "${OUT}" "info/attributes:2: .env -filter" "preflight.sh names the file and the line"
 	assert_not_contains "${OUT}" "hunter2" "preflight.sh output"
 
+	# attr.tree makes git add read the attributes of a tree: a warning.
+	git config attr.tree HEAD
+	check_clone
+	assert_contains "${OUT}" "attr.tree is set: git add takes the attributes from that tree" "attributes"
+	git config --unset attr.tree
+
 	# The line gone: all three are content again.
 	: >"${info}"
 	git checkout -q -- .env
@@ -358,6 +410,14 @@ test_check_install_refuses_an_unknown_argument() {
 
 	run "${TOOL}/install.sh"
 	assert_eq "${RC}" "0" "install.sh exit status without an argument"
+
+	# In a clone that is set up, the first thing install.sh writes is
+	# filter.sops.required: not even that, with an unknown argument.
+	git config --local --unset filter.sops.required
+	before="$(state_of_clone)"
+	run "${TOOL}/install.sh" --check
+	assert_eq "${RC}" "1" "install.sh exit status with an unknown argument in a clone that is set up"
+	assert_eq "$(state_of_clone)" "${before}" "what install.sh must leave as it was"
 }
 
 test_check_refuses_an_unknown_argument_and_needs_a_repository() {

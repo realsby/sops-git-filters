@@ -25,8 +25,10 @@
 # ║                checkout, byte for byte                           ║
 # ║    hooks       the five permission hooks run the installed       ║
 # ║                harden-permissions.sh                             ║
-# ║    attributes  no attribute file that no commit carries can      ║
-# ║                change the filter attribute of a path             ║
+# ║    attributes  no line in $GIT_DIR/info/attributes,              ║
+# ║                core.attributesFile or the system file can change ║
+# ║                the filter attribute of a path (the lines the     ║
+# ║                guard blocks on)                                  ║
 # ║                                                                  ║
 # ║  Left to the other scripts: decryption (preflight.sh), the blobs ║
 # ║  in the index (encryption-guard.sh), file modes                  ║
@@ -169,7 +171,7 @@ fi
 # value git uses is not the expected one
 SETTINGS=()
 setting_differs() {
-	local key="$1" want="$2" have status=0
+	local key="$1" want="$2" have origin status=0
 	shift 2
 	have="$(git -C "${TARGET_ROOT}" config "$@" --get "${key}" 2>/dev/null)" || status=$?
 	if [[ "${status}" -eq 1 ]]; then
@@ -177,7 +179,9 @@ setting_differs() {
 	elif [[ "${status}" -ne 0 ]]; then
 		SETTINGS+=("${key} has a value git cannot read")
 	elif [[ "${have}" != "${want}" ]]; then
-		SETTINGS+=("${key} is '${have}', install.sh writes '${want}'")
+		# Where git took it from: "file:<path>", "command line:", ...
+		origin="$(git -C "${TARGET_ROOT}" config --show-origin --get "${key}" 2>/dev/null || true)"
+		SETTINGS+=("${key} is '${have}' (${origin%%$'\t'*}), install.sh writes '${want}'")
 	fi
 }
 if ! STORE_FORMAT="$(sgf_store_format "${TARGET_ROOT}" 2>&1)"; then
@@ -195,19 +199,23 @@ else
 		report ok settings "filter, diff and merge driver as install.sh writes them (format: ${STORE_FORMAT})"
 	else
 		report FAIL settings "git does not use the settings install.sh writes" "${SETTINGS[@]}" \
-			"Run install.sh. If it says that another git config file overrides them, remove them there."
+			"Run install.sh. A value from another place than this repository's .git/config (named" \
+			"in brackets) is not install.sh's to change: remove it there."
 	fi
 fi
 
 # ── copy ────
 # The installed scripts, compared with this checkout byte for byte: a
 # checkout of the same version with other content (main, an edited
-# vendored copy) is not installed either. INSTALLED must be what
-# install.sh of this checkout writes: the copy reads it to notice an
-# update.
+# vendored copy) is not installed either. Nobody else may be able to
+# change them: they see the plaintext. INSTALLED is what install.sh of
+# this checkout writes; the copy reads it to notice an update of that
+# checkout, so another one there is a warning.
 INSTALLED_VERSION="$(sgf_version_of "${INSTALL_DIR}/lib.sh")"
 VERSIONS="installed=${INSTALLED_VERSION:-none} checkout=${SGF_VERSION}"
 COPY=()
+OPEN=""
+INSTALLED_OTHER=0
 if [[ -L "${INSTALL_DIR}" ]]; then
 	COPY+=("${INSTALL_DIR} is a symlink: remove it")
 elif [[ ! -d "${INSTALL_DIR}" ]]; then
@@ -225,15 +233,33 @@ else
 			COPY+=("${runtime_script} is not executable")
 		fi
 	done
+	# The directory and what is in it: owned by this user, and no write
+	# bit for the group or others (install.sh makes the directory 700).
+	# Not on Windows, where Git Bash makes the modes up (README,
+	# "Limitations").
+	case "${OSTYPE:-}" in
+	msys* | cygwin* | win*) ;;
+	*)
+		[[ -O "${INSTALL_DIR}" ]] || OPEN="${OPEN} (the directory belongs to another user)"
+		while IFS= read -r file; do
+			[[ -z "${file}" ]] || OPEN="${OPEN} ${file#"${INSTALL_DIR}"}"
+		done < <(find "${INSTALL_DIR}" -maxdepth 1 \( -perm -0020 -o -perm -0002 \) -print 2>/dev/null || true)
+		;;
+	esac
 	sgf_installed_note "${SCRIPT_DIR}" "${TARGET_ROOT}"
 	if [[ -L "${INSTALL_DIR}/INSTALLED" ]] ||
 		[[ "$(cat "${INSTALL_DIR}/INSTALLED" 2>/dev/null && printf x)" != "${SGF_INSTALLED_NOTE}x" ]]; then
-		COPY+=("INSTALLED does not record this checkout and its version")
+		INSTALLED_OTHER=1
 	fi
 fi
-if [[ "${#COPY[@]}" -eq 0 ]]; then
+[[ -z "${OPEN}" ]] || COPY+=("others can change the scripts git runs, which see the plaintext:${OPEN}"
+	"Run: chmod -R go-w '${INSTALL_DIR}' (install.sh sets the directory, not an unchanged file).")
+if [[ "${#COPY[@]}" -eq 0 && "${INSTALLED_OTHER}" -eq 0 ]]; then
 	report ok copy "${VERSIONS}: git runs the scripts of this checkout"
-else
+elif [[ "${#COPY[@]}" -eq 0 ]]; then
+	report warn copy "${VERSIONS}: git runs the scripts of this checkout, but INSTALLED records another checkout" \
+		"The installed copy watches that one for updates. install.sh from this checkout records this one."
+elif [[ -z "${OPEN}" || "${#COPY[@]}" -gt 2 ]]; then
 	# Which way to go: install.sh decides which code git runs from then on.
 	if [[ ! -d "${INSTALL_DIR}" || -L "${INSTALL_DIR}" ]]; then
 		COPY+=("Run install.sh.")
@@ -244,6 +270,8 @@ else
 		COPY+=("Run install.sh from this checkout, if you trust it: until then git runs the installed copy.")
 	fi
 	report FAIL copy "${VERSIONS}: git does not run the scripts of this checkout" "${COPY[@]}"
+else
+	report FAIL copy "${VERSIONS}: git runs the scripts of this checkout, but others can change them" "${COPY[@]}"
 fi
 
 # ── hooks ────
@@ -275,27 +303,38 @@ else
 	fi
 	missing=""
 	outdated=""
-	foreign=""
 	not_executable=""
+	ours=""
+	foreign=""
 	for hook_name in ${SGF_HOOK_NAMES}; do
 		file="${HOOKS_DIR}/${hook_name}"
-		if [[ ! -f "${file}" ]]; then
+		if [[ ! -e "${file}" && ! -L "${file}" ]]; then
 			missing="${missing} ${hook_name}"
-		elif ! hook_runs_installed_copy "${file}" "${hook_name}"; then
-			if grep -qF "${SGF_HOOK_MARKER}" "${file}" 2>/dev/null; then
+		elif [[ -f "${file}" && ! -L "${file}" ]] && grep -qF "${SGF_HOOK_MARKER}" "${file}" 2>/dev/null; then
+			# A hook of this tool: install.sh replaces it when it is one it
+			# wrote, byte for byte.
+			if ! hook_runs_installed_copy "${file}" "${hook_name}"; then
 				outdated="${outdated} ${hook_name}"
+			elif [[ ! -x "${file}" ]]; then
+				not_executable="${not_executable} ${hook_name}"
 			else
-				foreign="${foreign} ${hook_name}"
+				ours="${ours} ${hook_name}"
 			fi
-		elif [[ ! -x "${file}" ]]; then
-			not_executable="${not_executable} ${hook_name}"
+		elif [[ ! -f "${file}" || ! -x "${file}" ]] || ! hook_runs_installed_copy "${file}" "${hook_name}"; then
+			# Another tool's hook, a symlink or no file at all: install.sh
+			# leaves it alone and prints the line to add.
+			foreign="${foreign} ${hook_name}"
 		fi
 	done
 	HOOKS=()
 	[[ -z "${missing}" ]] || HOOKS+=("missing:${missing}")
 	[[ -z "${not_executable}" ]] || HOOKS+=("not executable, so git does not run them:${not_executable}")
 	[[ -z "${outdated}" ]] || HOOKS+=("written by sops-git-filters, but they do not run the installed copy (an earlier release, or changed by hand):${outdated}")
-	[[ -z "${foreign}" ]] || HOOKS+=("hooks of another tool that do not run the installed harden-permissions.sh:${foreign}")
+	[[ -z "${foreign}" ]] || HOOKS+=("hooks of another tool (or symlinks, or not files) that do not run the installed harden-permissions.sh, or are not executable:${foreign}")
+	if [[ "${HOOKS_DIR_OWN}" -eq 0 && -n "${ours}" ]]; then
+		# install.sh takes the hooks it wrote out of a shared directory.
+		HOOKS+=("written by install.sh, which removes them from a directory other repositories use:${ours}")
+	fi
 	if [[ "${#HOOKS[@]}" -eq 0 ]]; then
 		report ok hooks "${SGF_HOOK_NAMES} run the installed harden-permissions.sh"
 	elif [[ "${HOOKS_DIR_OWN}" -eq 0 ]]; then
@@ -305,8 +344,8 @@ else
 			"files are not set back to 0600 after a checkout, merge, rebase or commit."
 	elif [[ -z "${missing}${not_executable}${outdated}" ]]; then
 		report warn hooks "some hooks do not set SOPS-managed files back to 0600" "${HOOKS[@]}" \
-			"Add the line install.sh prints to each of them, or use the hook sops-file-permissions" \
-			"of the pre-commit framework (.pre-commit-hooks.yaml)."
+			"install.sh leaves them alone. Add the line it prints to each of them (and make them" \
+			"executable), or use the hook sops-file-permissions of the pre-commit framework."
 	else
 		report FAIL hooks "the permission hooks are not in place in ${HOOKS_DIR}" "${HOOKS[@]}" \
 			"Run install.sh. A hook it says was changed by hand: delete it and run install.sh again."
@@ -314,21 +353,37 @@ else
 fi
 
 # ── attributes ────
-# The same lines the guard blocks on (lib.sh): with one of them, `git add`
-# may stage a secret in plaintext.
+# The lines the guard blocks on (lib.sh), in the attribute files that no
+# commit carries: $GIT_DIR/info/attributes, core.attributesFile and the
+# system file. With one of them, `git add` may stage a secret in
+# plaintext. An edit of a .gitattributes that is not staged is not
+# looked at: the guard reads the attributes of the index and blocks the
+# plaintext such an edit lets through. attr.tree and GIT_ATTR_SOURCE make
+# `git add` read the attributes of a tree: a warning.
 attributes_status=0
 ATTRIBUTES="$(sgf_attribute_overrides "${TARGET_ROOT}" check.sh 2>&1)" || attributes_status=$?
 lines_of "${ATTRIBUTES}"
+ATTR_SOURCE=""
+if [[ -n "${GIT_ATTR_SOURCE:-}" ]]; then
+	ATTR_SOURCE="GIT_ATTR_SOURCE is set"
+elif git -C "${TARGET_ROOT}" config attr.tree >/dev/null 2>&1; then
+	ATTR_SOURCE="attr.tree is set"
+fi
+if [[ -n "${ATTR_SOURCE}" ]]; then
+	ATTR_SOURCE="${ATTR_SOURCE}: git add takes the attributes from that tree, not from .gitattributes"
+fi
 if [[ "${attributes_status}" -ne 0 ]]; then
 	report FAIL attributes "cannot tell: an attributes file git reads cannot be read" "${LINES[@]}" \
-		"The encryption guard blocks every commit until it can read it."
+		"The encryption guard blocks every commit until it can read it." ${ATTR_SOURCE:+"${ATTR_SOURCE}"}
 elif [[ -n "${ATTRIBUTES}" ]]; then
 	report FAIL attributes "a file that no commit carries can change which files are encrypted" "${LINES[@]}" \
 		"git add obeys these lines and may stage a secret in plaintext; the encryption guard" \
 		"blocks every commit while they are there. Remove them: what a path needs belongs in" \
-		".gitattributes, in a commit (README, \"The pre-commit guard\")."
+		".gitattributes, in a commit (README, \"The pre-commit guard\")." ${ATTR_SOURCE:+"${ATTR_SOURCE}"}
+elif [[ -n "${ATTR_SOURCE}" ]]; then
+	report warn attributes "the attributes git add uses may not be those of .gitattributes" "${ATTR_SOURCE}"
 else
-	report ok attributes "no attribute line outside the commits changes the filter of a path"
+	report ok attributes "no line in info/attributes, core.attributesFile or the system file changes the filter"
 fi
 
 # ── The line for a program ────
