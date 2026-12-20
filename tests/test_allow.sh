@@ -466,11 +466,13 @@ test_allow_load_reads_the_setting() {
 	sgf_blob_services_refused json 0000000000000000000000000000000000000000 || rc=$?
 	assert_eq "${rc}" "2" "status for a blob that is not there"
 
-	# sops reads the words "all" and "none" in its variable as settings: a
-	# value of the list that is no address is not handed over.
-	set_list "hc_vault all" "hc_vault none" "hc_vault https://a.invalid" "hc_vault a.invalid"
+	# sops reads the words "all" and "none" in its variable as settings, and
+	# "https://" alone as the start of every address: a value of the list
+	# that is no address with a host (or a socket) is not handed over.
+	set_list "hc_vault all" "hc_vault none" "hc_vault https://a.invalid" "hc_vault a.invalid" \
+		"hc_vault https://" "hc_vault http:" "hc_vault https:///x" "hc_vault unix:///run/vault.sock" "hc_vault unix:///"
 	sgf_allow_load
-	assert_eq "${SOPS_HC_VAULT_ALLOWLIST}" "https://a.invalid" "the Vault addresses sops is held to, of a list with words"
+	assert_eq "${SOPS_HC_VAULT_ALLOWLIST}" "https://a.invalid,unix:///run/vault.sock" "the Vault addresses sops is held to, of a list with words"
 	set_list "hc_vault all"
 	sgf_allow_load
 	assert_eq "${SOPS_HC_VAULT_ALLOWLIST}" "none" "the Vault addresses sops is held to, of a list with the word all"

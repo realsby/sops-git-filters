@@ -1531,9 +1531,11 @@ SGF_ALLOW_ANY=""
 # this tool accepts knows the variable (SGF_MIN_SOPS_VERSION). sops
 # takes an address that starts with one of the list and a slash too: a
 # path on the same server. With "any" the variable is left as the
-# caller has it. Only a value with "://" is handed over:
-# sops reads the words "all" and "none" in that variable as settings,
-# and a document can name "all" as its Vault address.
+# caller has it. Only an address with a host after "://" is handed over
+# (or the path of a socket, unix:///...): sops reads the words "all" and
+# "none" in that variable as settings, and "https://" alone as the start
+# of every address. A document can name any of them as its Vault
+# address, and the first list is read from documents.
 sgf_allow_load() {
 	local line type name rest vaults=""
 	SGF_ALLOW="$(git -C "${1:-.}" config --get-all "${SGF_ALLOW_KEY}" 2>/dev/null || true)"
@@ -1542,7 +1544,8 @@ sgf_allow_load() {
 		read -r type name rest <<<"${line}" || true
 		if [[ "${type}" == "any" && -z "${name}" ]]; then
 			SGF_ALLOW_ANY=1
-		elif [[ "${type}" == "hc_vault" && "${name}" == *://* && -z "${rest}" && "${name}" != *,* ]]; then
+		elif [[ "${type}" == "hc_vault" && -z "${rest}" && "${name}" != *,* ]] &&
+			[[ "${name}" == *://[!/]* || "${name}" == unix:///?* ]]; then
 			vaults="${vaults:+${vaults},}${name}"
 		fi
 	done <<<"${SGF_ALLOW}"
