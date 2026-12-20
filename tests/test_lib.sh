@@ -379,6 +379,27 @@ test_lib_refuses_keys_in_key_groups_and_outside_it() {
 	done
 }
 
+# A document the check refuses can still be ciphertext, which the clean
+# filter must not encrypt again: sgf_sops_shape knows it by the MAC that
+# sops writes, in either format, and names the format. Text without such
+# a MAC has no shape.
+test_lib_sops_shape() {
+	load_lib
+	shape() { printf '%s' "$1" | sgf_sops_shape; }
+	assert_eq "$(shape "$(sops_doc '"age": [{"recipient": "age1aaaa", "enc": "x"}], "key_groups": [{"age": [{"recipient": "age1bbbb", "enc": "y"}]}], "mac": "'"${ENC}"'", "version": "3.13.3"')")" "json" "keys both in key_groups and outside it (json)"
+	assert_eq "$(shape "$(sops_doc '"new_field": "x", "mac": "'"${ENC}"'", "version": "3.14.0"')")" "json" "a metadata name of a newer sops"
+	assert_eq "$(shape '{"data":"PW=hunter2","sops":{"mac":"'"${ENC}"'","version":"3.13.3"}}')" "json" "\"data\" in clear, on one line"
+	assert_eq "$(shape "A=${ENC}"$'\nsops_age__list_0__map_enc=x\nsops_key_groups__list_0__map_age__list_0__map_enc=y\n'"sops_mac=${ENC}"$'\nsops_version=3.13.3\n')" "dotenv" "keys both in key_groups and outside it (dotenv)"
+	assert_eq "$(shape "PW=hunter2"$'\r\n'"sops_mac=${ENC}"$'\r\nsops_version=3.13.3\r\n')" "dotenv" "a value in clear, CRLF"
+	is_not sgf_sops_shape <<<'PW=hunter2'
+	is_not sgf_sops_shape <<<'{"data": "x", "sops": {"mac": "hunter2", "version": "3.13.3"}}'
+	is_not sgf_sops_shape <<<"A=${ENC}"
+	is_not sgf_sops_shape <<<"# sops_mac=${ENC}"
+	is_not sgf_sops_shape </dev/null
+	assert_eq "$(sgf_decrypt_command json "'a b.secret'")" "sops decrypt --in-place --input-type json --output-type binary 'a b.secret'" "the repair (json)"
+	assert_eq "$(sgf_decrypt_command dotenv .env)" "sops decrypt --in-place --input-type dotenv --output-type dotenv .env" "the repair (dotenv)"
+}
+
 test_lib_dotenv_input() {
 	load_lib
 	local out

@@ -933,6 +933,7 @@ if [[ -n "${PLAINTEXT_IN_GIT}" ]]; then
 		echo ""
 		echo " To fix:"
 		echo "   1. Encrypt them:  git add --renormalize -- <file>   then commit."
+		sgf_decrypt_first "${PLAINTEXT_IN_GIT}" "      "
 		echo "   2. Rotate those secrets. The plaintext stays in the history of"
 		echo "      every clone and of the remote."
 		echo "========================================================"

@@ -141,6 +141,7 @@ check_entries() {
 		echo " To fix:" >&2
 		echo "   1. Configure the filters: run install.sh from this tool's directory." >&2
 		echo "   2. Re-stage through the filter:  git add --renormalize -- <file>" >&2
+		sgf_decrypt_first "${unencrypted}" "      " >&2
 		echo "   3. A file that was already committed like this is in history:" >&2
 		echo "      rotate that secret." >&2
 		echo " If the reason names a key that sops does not write and your sops is" >&2

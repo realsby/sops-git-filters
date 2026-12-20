@@ -833,6 +833,55 @@ sgf_doc_problem() {
 	esac
 }
 
+# sgf_sops_shape   (text on stdin)
+# A text the checks above refuse can still be ciphertext: a SOPS document
+# in a shape this tool does not accept (keys both in key_groups and
+# outside it, a metadata name of a newer sops, a value left in clear).
+# Taken for plaintext, it would be encrypted again: the result passes
+# every check, and decrypts to that document instead of the secret. So
+# this tells whether the text carries a MAC the way sops writes one, and
+# prints the format: json ("mac": "ENC[...]) or dotenv (sops_mac=ENC[...]).
+# Fails for any other text. The whole input is read (no broken pipe).
+sgf_sops_shape() {
+	awk '
+	/"mac"[ \t]*:[ \t]*"ENC\[AES256_GCM,data:/ { json = 1 }
+	/^sops_mac=ENC\[AES256_GCM,data:/ { dotenv = 1 }
+	END {
+		if (json) print "json"
+		else if (dotenv) print "dotenv"
+		else exit 1
+	}'
+}
+
+# sgf_decrypt_command <format> <path, quoted for a shell>
+# The command that turns a working copy holding a SOPS document of that
+# format into the plaintext the filters store, for a message.
+sgf_decrypt_command() {
+	case "$1" in
+	json) printf 'sops decrypt --in-place --input-type json --output-type binary %s\n' "$2" ;;
+	*) printf 'sops decrypt --in-place --input-type dotenv --output-type dotenv %s\n' "$2" ;;
+	esac
+}
+
+# sgf_decrypt_first <list of files, with the reasons of sgf_blob_problem> <indent>
+# The step before staging again a file whose blob is a SOPS document in a
+# refused shape. Its working copy can hold that ciphertext (a clone that
+# never decrypted it), which the clean filter refuses to encrypt again.
+# Prints nothing for a list without such a file.
+sgf_decrypt_first() {
+	local format
+	[[ "$1" == *"a SOPS document in the "* ]] || return 0
+	echo "$2A file named \"a SOPS document\" is ciphertext in a shape this tool"
+	echo "$2refuses, and git add does not encrypt ciphertext again. Where its"
+	echo "$2working copy holds that document (a clone that never decrypted it),"
+	echo "$2decrypt it in place first:"
+	for format in json dotenv; do
+		if [[ "$1" == *"a SOPS document in the ${format} format"* ]]; then
+			echo "$2  $(sgf_decrypt_command "${format}" "<file>")"
+		fi
+	done
+}
+
 # sgf_dotenv_input_problem   (plaintext on stdin)
 # Checks a plaintext dotenv file BEFORE sops sees it. The sops dotenv
 # parser works line by line and takes everything left of the first "="
@@ -936,17 +985,24 @@ sgf_doc_check() {
 # sgf_blob_problem <format> <object id> [git -C dir]
 # sgf_doc_problem for a blob in the object store. A blob with NUL bytes
 # is named as such: the document check cannot be trusted with one (see
-# sgf_blob_is_sops_doc). Only called for a blob that failed that check,
-# so reading it twice costs nothing on the common path.
+# sgf_blob_is_sops_doc). A blob that is a SOPS document all the same, in
+# a shape the check refuses (sgf_sops_shape), is named as one, with its
+# format: its repair starts with a decrypt (sgf_decrypt_command). Only
+# called for a blob that failed that check, so reading it again costs
+# nothing on the common path.
 sgf_blob_problem() {
-	local nuls
+	local nuls why shape
 	nuls="$(git -C "${3:-.}" cat-file blob "$2" 2>/dev/null | tr -cd '\000' | wc -c)" || nuls=""
 	nuls="${nuls//[!0-9]/}"
 	if [[ -n "${nuls}" && "${nuls}" != "0" ]]; then
 		echo "it holds NUL bytes (${nuls}), which a SOPS document never has"
 		return 0
 	fi
-	git -C "${3:-.}" cat-file blob "$2" 2>/dev/null | sgf_doc_problem "$1"
+	why="$(git -C "${3:-.}" cat-file blob "$2" 2>/dev/null | sgf_doc_problem "$1")"
+	if [[ -n "${why}" ]] && shape="$(git -C "${3:-.}" cat-file blob "$2" 2>/dev/null | sgf_sops_shape)"; then
+		why="${why}; a SOPS document in the ${shape} format"
+	fi
+	[[ -z "${why}" ]] || printf '%s\n' "${why}"
 }
 
 # ── Content with NUL bytes ────────────────────────────────────────
