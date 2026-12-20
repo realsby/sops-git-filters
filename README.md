@@ -433,9 +433,18 @@ FAIL  copy        installed=4.0.1 checkout=4.1.0: git does not run the scripts o
                   Run install.sh from this checkout, if you trust it: until then git runs the installed copy.
 ok    hooks       post-checkout post-merge post-rewrite post-applypatch post-commit run the installed harden-permissions.sh
 ok    attributes  no line in info/attributes, core.attributesFile or the system file changes the filter
+FAIL  services    no list of key services is set (sops-git-filters.allow)
+                  Until there is one, sops is started for no file that names a key service (age and PGP
+                  keys need none). Run install.sh: it writes the list from the secrets of the default
+                  branch (README, "Allowed key services").
+result: fail copy services
+```
+
+That is a clone after an update of the tool, before `install.sh` ran again: the installed copy is the older one, and one from before v5.0.0 left no list. Afterwards the last check reads, for a repository with one KMS key:
+
+```
 ok    services    sops may contact only the key services these values allow (sops-git-filters.allow)
-                  kms arn:aws:kms:eu-central-1:123456789012:*  (file:.git/config)
-result: fail copy
+                  kms arn:aws:kms:eu-central-1:123456789012:key/0f1e2d3c-…  (file:.git/config)
 ```
 
 - **sops**: on PATH, and 3.13.0 or newer.
