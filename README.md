@@ -490,6 +490,8 @@ With installation option A or B the scripts are in your repository already: run 
 
 The guard sees the files of one commit, not every commit of a push or a pull request: a plaintext secret that a later commit removed again is still in history, and the guard does not report it. It checks every SOPS-managed file of that commit, not only the changed ones, so add a `schedule:` trigger if commits can reach the default branch without the workflow (`[skip ci]` in a commit message skips it): the next run finds what they brought.
 
+Next to the guard, `rekey.sh --check` tells whether every stored file names the keys of `.sops.yaml` (see [Changing recipients](#changing-recipients-re-key)). It needs `sops` on the runner, and no key; the action does not run it. From the clone of the release tag above, in the checkout of your repository: `"${TMPDIR:-/tmp}/sops-git-filters/rekey.sh" --check`.
+
 ## Merging secrets
 
 Git merges what it stores, and for a SOPS-managed file that is ciphertext. Every edit re-encrypts the whole file, so when two branches both changed a secret the two blobs differ on every line. Git then writes conflict markers *into the ciphertext*, the smudge filter cannot decrypt that, and the merge dies half-way: no `MERGE_HEAD`, nothing to abort, the working copy of the file deleted. `git rebase`, `git cherry-pick`, `git stash pop` and `git stash --keep-index` followed by `pop` fail the same way.
