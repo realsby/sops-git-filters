@@ -400,8 +400,10 @@ if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
 	ALLOW_SEED=""
 	if [[ -n "${SEED_COMMIT}" ]]; then
 		# A list that cannot be made must not look like "no key service is
-		# named", which would be written down for good: every failure here
-		# ends this script. core.splitIndex: a split index would leave a
+		# named", and a secret that cannot be read must not be left out of
+		# it: either would be written down for good, and no later run adds
+		# to a list. So every failure here ends this script, before
+		# anything is written. core.splitIndex: a split index would leave a
 		# shared part under the git directory.
 		if ! SEED_DIR="$(mktemp -d)"; then
 			echo "Error: cannot make a temporary directory (mktemp -d) to list the secrets of ${SEED_FROM}." >&2
@@ -421,26 +423,51 @@ if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
 		fi
 		rm -rf -- "${SEED_DIR}"
 		trap - EXIT HUP INT TERM
+		# seed_unreadable : a secret of that commit that git cannot hand
+		# over. In a partial clone git fetches a blob when it is asked for
+		# one, and the default branch can hold a secret that the branch
+		# which is checked out does not: without a connection it is not
+		# there. (seed_path is the name as git printed it: quoted, when it
+		# holds a control character.)
+		seed_unreadable() {
+			echo "Error: cannot read ${seed_path} of ${SEED_FROM} from git (object ${seed_sha})." >&2
+			echo "The first list of key services names what every secret there names, and a key service" >&2
+			echo "left out now would stay left out: no later run adds to the list. In a partial clone git" >&2
+			echo "fetches such a file when it is needed: connect, and re-run this script." >&2
+			echo "No list of key services was written, and nothing was installed." >&2
+			exit 1
+		}
 		while IFS= read -r seed_entry; do
 			# "<mode> <object id> <stage>" TAB <path> (lib.sh). Only the blob
 			# is read; a symlink or a submodule is never filtered.
 			[[ -n "${seed_entry}" ]] || continue
+			seed_path="${seed_entry#*$'\t'}"
 			seed_entry="${seed_entry%%$'\t'*}"
 			seed_mode="${seed_entry%% *}"
 			seed_sha="${seed_entry#* }"
 			seed_sha="${seed_sha%% *}"
 			[[ "${seed_mode}" != "120000" && "${seed_mode}" != "160000" ]] || continue
 			# In either storage format: a format change that is not finished
-			# still encrypts for the same key services.
-			if sgf_blob_is_sops_doc "${STORE_FORMAT}" "${seed_sha}" "${TARGET_ROOT}"; then
-				seed_format="${STORE_FORMAT}"
-			elif sgf_blob_is_sops_doc "${OTHER_FORMAT}" "${seed_sha}" "${TARGET_ROOT}"; then
-				seed_format="${OTHER_FORMAT}"
-			else
-				continue
-			fi
-			seed_doc="$(git -C "${TARGET_ROOT}" cat-file blob "${seed_sha}" && printf x)" || continue
-			services="$(sgf_services "${seed_format}" "${seed_doc%x}")" || continue
+			# still encrypts for the same key services. Status 1: the blob
+			# was read, and is no SOPS document in that format (plaintext
+			# committed without the filter names no key). Any other status:
+			# it could not be read.
+			seed_format=""
+			for seed_try in "${STORE_FORMAT}" "${OTHER_FORMAT}"; do
+				seed_status=0
+				sgf_blob_is_sops_doc "${seed_try}" "${seed_sha}" "${TARGET_ROOT}" || seed_status=$?
+				case "${seed_status}" in
+				0)
+					seed_format="${seed_try}"
+					break
+					;;
+				1) ;;
+				*) seed_unreadable ;;
+				esac
+			done
+			[[ -n "${seed_format}" ]] || continue
+			seed_doc="$(git -C "${TARGET_ROOT}" cat-file blob "${seed_sha}" && printf x)" || seed_unreadable
+			services="$(sgf_services "${seed_format}" "${seed_doc%x}")" || seed_unreadable
 			while IFS= read -r service; do
 				# An entry that cannot be compared ("? ...") is never allowed;
 				# the walk below lists the file when it is checked out.
@@ -454,8 +481,33 @@ if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
 			done <<<"${services}"
 		done <<<"${SEED_LISTING}"
 	fi
+	# Written whole or not at all: git config takes one value at a time,
+	# and half a list would be kept like a whole one.
+	seed_written=1
 	if [[ -z "${ALLOW_SEED}" ]]; then
-		git_cfg "${SGF_ALLOW_KEY}" none
+		git_cfg "${SGF_ALLOW_KEY}" none || seed_written=0
+	else
+		while IFS= read -r service; do
+			[[ -n "${service}" ]] || continue
+			if ! git_cfg --add "${SGF_ALLOW_KEY}" "${service}"; then
+				seed_written=0
+				break
+			fi
+		done <<<"${ALLOW_SEED}"
+	fi
+	if [[ "${seed_written}" -eq 0 ]]; then
+		git_cfg --unset-all "${SGF_ALLOW_KEY}" 2>/dev/null || true
+		echo "Error: cannot write ${SGF_ALLOW_KEY} into .git/config (git's message is above)." >&2
+		if [[ -n "$(git_cfg --get-all "${SGF_ALLOW_KEY}" 2>/dev/null || true)" ]]; then
+			echo "Part of the list is in .git/config and could not be taken back. Remove it before the" >&2
+			echo "next run, which would keep it:  git config --local --unset-all ${SGF_ALLOW_KEY}" >&2
+		else
+			echo "No list of key services was written." >&2
+		fi
+		echo "Nothing was installed. Fix that and re-run this script." >&2
+		exit 1
+	fi
+	if [[ -z "${ALLOW_SEED}" ]]; then
 		echo "Key services: this clone allows none from now on (${SGF_ALLOW_KEY} = none in .git/config)."
 		if [[ -n "${SEED_COMMIT}" ]]; then
 			echo "  Read from ${SEED_FROM}."
@@ -464,9 +516,6 @@ if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
 			echo "  This repository has no commit yet, so no secret names one."
 		fi
 	else
-		while IFS= read -r service; do
-			[[ -z "${service}" ]] || git_cfg --add "${SGF_ALLOW_KEY}" "${service}"
-		done <<<"${ALLOW_SEED}"
 		echo "Key services: this clone allows these from now on (${SGF_ALLOW_KEY} in .git/config)."
 		echo "  Read from ${SEED_FROM}."
 		echo "  Check that each of them is yours:"

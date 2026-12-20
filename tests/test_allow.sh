@@ -944,6 +944,72 @@ test_allow_install_reads_the_first_list_from_the_default_branch() {
 	assert_contains "$(git cat-file blob :.env)" "${KMS_ARN}" "the .env of main names the KMS key"
 }
 
+# A first list that cannot be made whole is not written: no later run
+# adds to a list, so a key service left out would stay left out. A
+# secret of the default branch that git cannot read (a partial clone
+# without a connection, when the branch that is checked out has no such
+# file), and a list that git config could write only half of.
+test_allow_install_writes_no_list_it_could_not_finish() {
+	local missing
+	new_repo origin
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	set_list none "kms ${KMS_ARN}" "$(service_line gcp_kms)"
+	stored .env | with_kms_key "${KMS_ARN}" | commit_blob .env "re-keyed for a KMS key"
+	foreign_doc gcp_kms | commit_blob old.secret "a secret for a GCP key"
+	cd ..
+	git clone -q origin theirs
+	(
+		cd theirs || exit 1
+		git checkout -q -b cleanup
+		git update-index --force-remove old.secret
+		git commit -q -m "remove old.secret"
+		git push -q origin cleanup
+	)
+
+	fresh_clone origin clone
+	git checkout -q cleanup
+	missing="$(git rev-parse origin/main:old.secret)"
+	stub ../fakebin git <<'STUB'
+case "${SGF_STUB_MODE}: $* " in
+missing:*" cat-file "*" ${SGF_MISSING} "*)
+	echo "fatal: unable to read ${SGF_MISSING} (a stand-in: the object is not here)" >&2
+	exit 128
+	;;
+half:*" config --local --add sops-git-filters.allow gcp_kms "*)
+	echo "error: could not lock config file .git/config (a stand-in)" >&2
+	exit 255
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+
+	# The blob of old.secret cannot be read.
+	run env SGF_STUB_MODE=missing SGF_MISSING="${missing}" PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
+	assert_eq "${RC}" "1" "install.sh exit status when a secret of the default branch cannot be read"
+	assert_contains "${OUT}" "Error: cannot read old.secret of the default branch (origin/main, commit $(git rev-parse origin/main | cut -c1-12)) from git (object ${missing})." "install.sh names the file"
+	assert_contains "${OUT}" "No list of key services was written, and nothing was installed." "install.sh says what it did not do"
+	assert_not_contains "${OUT}" "Key services:" "install.sh wrote no list"
+	assert_eq "$(the_list)" "" "the list"
+	[[ ! -e "$(installed_dir)" ]] || fail "install.sh installed the copy without a list"
+	assert_contains "$(cat .env)" "ENC[AES256_GCM,data:" "the working copy of .env"
+
+	# git config takes the first value and fails at the second.
+	run env SGF_STUB_MODE=half PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
+	assert_eq "${RC}" "1" "install.sh exit status when the list cannot be written whole"
+	assert_contains "${OUT}" "Error: cannot write ${ALLOW_KEY} into .git/config" "install.sh message"
+	assert_contains "${OUT}" "No list of key services was written."$'\n'"Nothing was installed." "install.sh says what it did not do"
+	assert_eq "$(the_list)" "" "the list: the first value was taken back"
+	[[ ! -e "$(installed_dir)" ]] || fail "install.sh installed the copy with half a list"
+
+	# With a git that works: the whole list.
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "0" "install.sh exit status with a git that works"
+	assert_eq "$(the_list)" "kms ${KMS_ARN}"$'\n'"$(service_line gcp_kms)" "the list"
+	assert_eq "$(cat .env)" "A=1" ".env was decrypted"
+}
+
 # A clone without refs/remotes/origin/HEAD has no default branch to
 # read: the first list comes from the commit that is checked out, and
 # install.sh says so.
