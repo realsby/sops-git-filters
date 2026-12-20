@@ -4,7 +4,9 @@ name: rolling tools
 # tool by SHA-256 and runs only when this repository changes, so a new sops,
 # age or git that breaks the filters would show first on somebody's
 # workstation. Here they come from the rolling nixpkgs of devenv, which also
-# brings the git, bash and gawk of a nix shell.
+# brings the git, bash, gawk and gpg of a nix shell. The hook tests run twice:
+# with prek, as in tests.yml, and with the original pre-commit (Python),
+# which comes from PyPI: nixpkgs here would build it from source each time.
 #
 # When it fails: nothing in a repository is at risk, because the filters
 # refuse what they do not know. Find out which tool changed, fix the filters
@@ -61,14 +63,26 @@ jobs:
       - name: Run the tests with the newest tools
         run: |
           # shellcheck disable=SC2016 # the inner shell expands these
-          nix shell "${NIXPKGS}"#{sops,age,git,bash,gawk,prek} --command bash -euo pipefail -c '
+          nix shell "${NIXPKGS}"#{sops,age,git,bash,gawk,prek,gnupg} --command bash -euo pipefail -c '
             sops --version --disable-version-check
             echo "age $(age --version)"
             git --version
             bash --version | head -n 1
             gawk --version | head -n 1
             prek --version
+            gpg --version | head -n 1
             tests/run.sh
+          '
+      - name: Run the hook tests with the newest pre-commit
+        env:
+          SGF_HOOK_RUNNER: pre-commit
+        run: |
+          pipx install --quiet pre-commit
+          bin="$(pipx environment --value PIPX_BIN_DIR)"
+          export PATH="${bin}:${PATH}"
+          nix shell "${NIXPKGS}"#{sops,age,git,bash,gawk} --command bash -euo pipefail -c '
+            pre-commit --version
+            tests/run.sh precommit
           '
 
   activity:

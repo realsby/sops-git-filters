@@ -65,6 +65,11 @@ set -euo pipefail
 
 # Byte-wise pattern matching, whatever the caller's locale is.
 export LC_ALL=C
+# echo prints its arguments as they are, also when the caller exported
+# xpg_echo in BASHOPTS: the messages carry file names with C-style
+# escapes (lib.sh, sgf_quote_name), which echo would turn back into
+# control characters.
+shopt -u xpg_echo
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ ! -r "${SCRIPT_DIR}/lib.sh" ]]; then
@@ -82,13 +87,17 @@ if [[ $# -ne 1 ]]; then
 fi
 
 FILENAME="$1"
+# The name as the messages print it: one with a control character as git
+# prints it (lib.sh), so that it cannot forge a line or a terminal escape.
+sgf_quote_name "${FILENAME}"
+SHOWN_NAME="${REPLY}"
 
 # Git pipes the file content (plaintext from working dir) to stdin.
 # Capture it so we can compare and/or encrypt it. The capture ends in a
 # trailer ("x" and the number of NUL bytes, see lib.sh), which also
 # preserves the trailing newlines that $(...) would otherwise strip.
 if ! SGF_CAPTURED="$(sgf_cat_counting_nuls)" || ! sgf_split_counted; then
-	echo "ERROR: could not read the content of ${FILENAME} from git — refusing to stage it" >&2
+	echo "ERROR: could not read the content of ${SHOWN_NAME} from git — refusing to stage it" >&2
 	exit 1
 fi
 INPUT="${SGF_CONTENT}"
@@ -106,7 +115,7 @@ refuse_nul_bytes() {
 	echo "       filter and encrypt it with sops by hand." >&2
 	exit 1
 }
-[[ "${SGF_NUL_COUNT}" == "0" ]] || refuse_nul_bytes "${FILENAME}"
+[[ "${SGF_NUL_COUNT}" == "0" ]] || refuse_nul_bytes "${SHOWN_NAME}"
 
 # Git runs clean filters from the top level of the working tree, but
 # resolve the root explicitly so this also works when invoked by hand.
@@ -130,12 +139,12 @@ sgf_warn_if_outdated "${SCRIPT_DIR}" "${PROJECT_ROOT}"
 # Exiting non-zero makes git abort the add/commit
 # (filter.sops.required=true) instead of storing plaintext.
 if ! command -v sops >/dev/null 2>&1; then
-	echo "ERROR: sops not found on PATH — refusing to stage ${FILENAME} as plaintext" >&2
+	echo "ERROR: sops not found on PATH — refusing to stage ${SHOWN_NAME} as plaintext" >&2
 	exit 1
 fi
 
 if [[ ! -f "${PROJECT_ROOT}/.sops.yaml" ]]; then
-	echo "ERROR: .sops.yaml missing — refusing to stage ${FILENAME} as plaintext" >&2
+	echo "ERROR: .sops.yaml missing — refusing to stage ${SHOWN_NAME} as plaintext" >&2
 	exit 1
 fi
 
@@ -211,7 +220,7 @@ if sgf_is_sops_doc "${STORE_FORMAT}" "${INPUT}"; then
 	# --stdin: no filter runs (that would be this one again).
 	input_id="$(printf '%s' "${INPUT}" | git hash-object --stdin 2>/dev/null || true)"
 	if [[ -n "${input_id}" && "${input_id}" == "${STORED_ID}" ]]; then
-		echo "sops clean filter: ${FILENAME} holds the ciphertext git holds (the working copy was never decrypted) — storing it unchanged" >&2
+		echo "sops clean filter: ${SHOWN_NAME} holds the ciphertext git holds (the working copy was never decrypted) — storing it unchanged" >&2
 		printf '%s' "${INPUT}"
 		exit 0
 	fi
@@ -223,20 +232,20 @@ if sgf_is_sops_doc "${STORE_FORMAT}" "${INPUT}"; then
 	if [[ -n "${STORED_ID}" && "${INPUT}" == *$'\r'* ]]; then
 		input_id="$(printf '%s' "${INPUT}" | tr -d '\r' | git hash-object --stdin 2>/dev/null || true)"
 		if [[ -n "${input_id}" && "${input_id}" == "${STORED_ID}" ]]; then
-			echo "sops clean filter: ${FILENAME} holds the ciphertext git holds, with CRLF line endings (the working copy was never decrypted) — storing the blob git holds" >&2
+			echo "sops clean filter: ${SHOWN_NAME} holds the ciphertext git holds, with CRLF line endings (the working copy was never decrypted) — storing the blob git holds" >&2
 			git cat-file blob "${STORED_ID}"
 			exit 0
 		fi
 	fi
 
-	echo "sops clean filter: ${FILENAME} is a SOPS document, but not the version git holds — decrypting it to check it" >&2
+	echo "sops clean filter: ${SHOWN_NAME} is a SOPS document, but not the version git holds — decrypting it to check it" >&2
 	# sops' stderr is left alone: if this fails, its message is the reason.
 	# (pipefail: the status of the pipeline is that of sops.)
 	if ! SGF_CAPTURED=$(printf '%s' "${INPUT}" | sops decrypt \
 		"${DECRYPT_ARGS[@]}" \
 		--filename-override "${FILENAME}" |
 		sgf_cat_counting_nuls) || ! sgf_split_counted; then
-		echo "ERROR: ${FILENAME} is a SOPS document that does not decrypt with your keys, and not" >&2
+		echo "ERROR: ${SHOWN_NAME} is a SOPS document that does not decrypt with your keys, and not" >&2
 		echo "       the version git holds (sops' message is above). Refusing to stage it: nobody" >&2
 		echo "       could check it, and it would stop the checkout of everyone who cannot decrypt it." >&2
 		echo "       Likely causes:" >&2
@@ -261,13 +270,13 @@ if sgf_is_sops_doc "${STORE_FORMAT}" "${INPUT}"; then
 		# needs the plaintext, and that needs this decrypt.
 		exit 1
 	fi
-	[[ "${SGF_NUL_COUNT}" == "0" ]] || refuse_nul_bytes "the decrypted content of ${FILENAME}"
+	[[ "${SGF_NUL_COUNT}" == "0" ]] || refuse_nul_bytes "the decrypted content of ${SHOWN_NAME}"
 	INPUT="${SGF_CONTENT}"
 	INPUT_WAS_CIPHERTEXT=1
 	echo "sops clean filter: it decrypts with your keys; its content is stored like any edit (recipients from .sops.yaml)." >&2
 	echo "  The working copy keeps that ciphertext. For the plaintext there: rm ${PASTE_PATH} && git checkout -- ${PASTE_SPEC}" >&2
 elif sgf_is_sops_doc "${OTHER_FORMAT}" "${INPUT}"; then
-	echo "ERROR: the working copy of ${FILENAME} is a SOPS document in the ${OTHER_FORMAT} format," >&2
+	echo "ERROR: the working copy of ${SHOWN_NAME} is a SOPS document in the ${OTHER_FORMAT} format," >&2
 	echo "       but .sops-filter.conf says ${STORE_FORMAT}. Refusing to encrypt ciphertext again." >&2
 	echo "       Decrypt the working copy first, then stage it." >&2
 	exit 1
@@ -281,7 +290,7 @@ fi
 # names the line number only.
 if [[ "${STORE_FORMAT}" == "dotenv" ]]; then
 	if ! problem="$(printf '%s' "${INPUT}" | sgf_dotenv_input_problem)"; then
-		echo "ERROR: ${FILENAME} cannot be stored in the dotenv format: ${problem}" >&2
+		echo "ERROR: ${SHOWN_NAME} cannot be stored in the dotenv format: ${problem}" >&2
 		echo "       Allowed: '# comment' lines and KEY=VALUE lines. Refusing to stage it." >&2
 		exit 1
 	fi
@@ -289,11 +298,13 @@ fi
 
 # ── .sops.yaml alone decides the recipients ────
 # sops lets these variables replace the keys of the matching creation
-# rule. Exported in a shell for some other project, they would encrypt
-# this repository's secrets for the wrong recipients, and nobody listed
-# in .sops.yaml could decrypt the result. Drop them before encrypting.
+# rule, and SOPS_CONFIG replace .sops.yaml itself. Exported in a shell
+# for some other project, they would encrypt this repository's secrets
+# for the wrong recipients, and nobody listed in .sops.yaml could decrypt
+# the result. Drop them before encrypting. (encrypt_input names
+# .sops.yaml with --config as well.)
 for var in SOPS_AGE_RECIPIENTS SOPS_KMS_ARN SOPS_GCP_KMS_IDS SOPS_AZURE_KEYVAULT_URLS \
-	SOPS_VAULT_URIS SOPS_PGP_FP SOPS_HUAWEICLOUD_KMS_IDS; do
+	SOPS_VAULT_URIS SOPS_PGP_FP SOPS_HUAWEICLOUD_KMS_IDS SOPS_CONFIG; do
 	if [[ -n "${!var:-}" ]]; then
 		echo "sops clean filter: ignoring ${var} from the environment (.sops.yaml decides the recipients)" >&2
 		unset "${var}"
@@ -331,7 +342,7 @@ say_key_change() { # <new document>
 	# No variable name directly before a "(" (`added (x ? ...)`), not even
 	# with a space between: busybox awk up to 1.30 reads that as a call of
 	# a function of that name and fails ("Call to undefined function").
-	printf '%s\n\n%s\n' "${before}" "${after}" | SGF_FILE="${FILENAME}" awk '
+	printf '%s\n\n%s\n' "${before}" "${after}" | SGF_FILE="${SHOWN_NAME}" awk '
 	function group(x) { return substr(x, 1, index(x, "\t") - 1) + 0 }
 	function shown(x,    s, p, name, n, suffix) {
 		s = substr(x, index(x, "\t") + 1)
@@ -363,20 +374,29 @@ say_key_change() { # <new document>
 ENCRYPTED=""
 encrypt_input() {
 	local encrypted why
-	# --filename-override tells SOPS which .sops.yaml creation rule to
-	# match (stdin has no filename of its own). The result is held back
-	# until it has been checked; the trailing x keeps its final newline.
-	# No file argument: sops reads stdin then (lib.sh, SGF_MIN_SOPS_VERSION).
-	encrypted="$(printf '%s' "${INPUT}" | sops encrypt \
+	# --config: the .sops.yaml at the top of the working tree decides the
+	# recipients, never another one (SOPS_CONFIG, or one sops would look
+	# up). sops takes the flag before the subcommand only.
+	# --filename-override: the path whose creation rule applies (stdin has
+	# no name). sops matches path_regex against it relative to the
+	# directory of the config file, and makes a relative path absolute
+	# with the current directory. When git was started in a path through a
+	# symlink, that is another string for the top than PROJECT_ROOT: with a
+	# relative path sops would match the whole path, and a rule such as
+	# ^prod/ would not apply. So both paths start with PROJECT_ROOT.
+	# The result is held back until it has been checked; the trailing x
+	# keeps its final newline. No file argument: sops reads stdin then
+	# (lib.sh, SGF_MIN_SOPS_VERSION).
+	encrypted="$(printf '%s' "${INPUT}" | sops --config "${PROJECT_ROOT}/.sops.yaml" encrypt \
 		"${ENCRYPT_ARGS[@]}" \
-		--filename-override "${FILENAME}" && printf x)" || return 1
+		--filename-override "${PROJECT_ROOT}/${FILENAME}" && printf x)" || return 1
 	encrypted="${encrypted%x}"
 
 	# ── Never trust the output unseen ────
 	# It must be a SOPS document with every value encrypted, and for a
 	# non-empty file in json mode the "data" value must be ciphertext.
 	if ! is_complete_doc "${encrypted}"; then
-		echo "ERROR: sops did not encrypt ${FILENAME} completely — refusing to stage it." >&2
+		echo "ERROR: sops did not encrypt ${SHOWN_NAME} completely — refusing to stage it." >&2
 		# What the check found: a line number or a key name, never a value.
 		why="$(printf '%s' "${encrypted}" | sgf_doc_problem "${STORE_FORMAT}")"
 		[[ -z "${why}" ]] || echo "       Found: ${why}." >&2
@@ -438,8 +458,7 @@ is_complete_doc() {
 # Not used:
 #   - with SOPS_FILTER_CACHE=0;
 #   - with SOPS_FILTER_FORCE_REENCRYPT=1, which asks for a new encryption;
-#   - with SOPS_CONFIG set, or outside the top of the working tree: sops
-#     would read another .sops.yaml than the one in the question.
+#   - outside the top of the working tree (the filter started by hand).
 # Any failure of the cache (see lib.sh) leaves the filter as it was.
 CACHE_COMMON_DIR=""
 CACHE_SOPS_YAML=""
@@ -551,12 +570,12 @@ replay_encryption() {
 	doc="${doc%$'\n'x}"
 	[[ "${header}" == "${CACHE_ANSWER} blob "* && "${header##* }" == "${#doc}" ]] || return 1
 	is_complete_doc "${doc}" || return 1
-	echo "sops clean filter: $1, reusing its encryption of ${CACHE_AGE} s ago for ${FILENAME}" >&2
+	echo "sops clean filter: $1, reusing its encryption of ${CACHE_AGE} s ago for ${SHOWN_NAME}" >&2
 	say_key_change "${doc}"
 	printf '%s' "${doc}"
 }
 
-if [[ "${SOPS_FILTER_CACHE:-}" != "0" && "${SOPS_FILTER_FORCE_REENCRYPT:-}" != "1" && -z "${SOPS_CONFIG:-}" ]] &&
+if [[ "${SOPS_FILTER_CACHE:-}" != "0" && "${SOPS_FILTER_FORCE_REENCRYPT:-}" != "1" ]] &&
 	[[ . -ef "${PROJECT_ROOT}" && -r "${PROJECT_ROOT}/.sops.yaml" ]] &&
 	CACHE_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null)" && [[ -n "${CACHE_COMMON_DIR}" ]] &&
 	read_sops_yaml CACHE_SOPS_YAML; then
@@ -570,7 +589,7 @@ if [[ -z "${STORED_ID}" ]]; then
 	if replay_encryption "new file"; then
 		exit 0
 	fi
-	echo "sops clean filter: encrypting new file ${FILENAME}" >&2
+	echo "sops clean filter: encrypting new file ${SHOWN_NAME}" >&2
 	encrypt_input
 	remember_encryption
 	exit 0
@@ -589,7 +608,7 @@ EXISTING_ENCRYPTED="${EXISTING_ENCRYPTED%x}"
 # (audit S9). With git add <file> only that file is staged; with
 # git commit -a, every file checked again is staged re-encrypted.
 if [[ "${SOPS_FILTER_FORCE_REENCRYPT:-}" == "1" ]]; then
-	echo "sops clean filter: SOPS_FILTER_FORCE_REENCRYPT=1, re-encrypting ${FILENAME}" >&2
+	echo "sops clean filter: SOPS_FILTER_FORCE_REENCRYPT=1, re-encrypting ${SHOWN_NAME}" >&2
 	KEYS_BEFORE="${EXISTING_ENCRYPTED}"
 	if sgf_is_sops_doc "${STORE_FORMAT}" "${EXISTING_ENCRYPTED}"; then
 		KEYS_BEFORE_FORMAT="${STORE_FORMAT}"
@@ -608,7 +627,7 @@ if ! sgf_is_sops_doc "${STORE_FORMAT}" "${EXISTING_ENCRYPTED}"; then
 		# Encrypted, in the other storage format. Re-encrypting every file
 		# is a deliberate step, not something to start because a config
 		# line changed.
-		echo "ERROR: git holds ${FILENAME} in the ${OTHER_FORMAT} format, but .sops-filter.conf says ${STORE_FORMAT}." >&2
+		echo "ERROR: git holds ${SHOWN_NAME} in the ${OTHER_FORMAT} format, but .sops-filter.conf says ${STORE_FORMAT}." >&2
 		echo "       To finish the format change, re-encrypt the SOPS-managed files:" >&2
 		echo "         SOPS_FILTER_FORCE_REENCRYPT=1 git add --renormalize -- <files>" >&2
 		exit 1
@@ -618,7 +637,7 @@ if ! sgf_is_sops_doc "${STORE_FORMAT}" "${EXISTING_ENCRYPTED}"; then
 	if replay_encryption "the stored version is not encrypted"; then
 		exit 0
 	fi
-	echo "sops clean filter: the stored version of ${FILENAME} is not encrypted, encrypting it now" >&2
+	echo "sops clean filter: the stored version of ${SHOWN_NAME} is not encrypted, encrypting it now" >&2
 	encrypt_input
 	remember_encryption
 	exit 0
@@ -626,7 +645,7 @@ fi
 
 # ── Remembered: the answer of a run a moment ago (see above) ────
 if [[ -n "${CACHE_ANSWER}" && "${CACHE_ANSWER}" == "${STORED_ID}" ]]; then
-	echo "sops clean filter: content unchanged, reusing existing encrypted blob for ${FILENAME} (compared ${CACHE_AGE} s ago)" >&2
+	echo "sops clean filter: content unchanged, reusing existing encrypted blob for ${SHOWN_NAME} (compared ${CACHE_AGE} s ago)" >&2
 	if [[ -n "${INPUT_WAS_CIPHERTEXT}" ]]; then
 		echo "  Its recipients are not taken over. To change recipients: edit .sops.yaml, run rekey.sh" >&2
 	fi
@@ -648,7 +667,7 @@ if ! SGF_CAPTURED=$(printf '%s' "${EXISTING_ENCRYPTED}" | sops decrypt \
 	"${DECRYPT_ARGS[@]}" \
 	--filename-override "${FILENAME}" |
 	sgf_cat_counting_nuls) || ! sgf_split_counted; then
-	echo "ERROR: cannot decrypt the version of ${FILENAME} that git holds (sops' message is above)." >&2
+	echo "ERROR: cannot decrypt the version of ${SHOWN_NAME} that git holds (sops' message is above)." >&2
 	echo "       Without it this filter cannot tell whether the file changed, and it does not" >&2
 	echo "       re-encrypt blindly. Are your keys or credentials available?" >&2
 	# shellcheck disable=SC2046  # one word per key type
@@ -670,7 +689,7 @@ if [[ "${SGF_NUL_COUNT}" == "0" && "${EXISTING_DECRYPTED}" == "${INPUT}" ]]; the
 	# Content unchanged: reuse the existing ciphertext verbatim.
 	# Same plaintext → same stored blob → no false diff. (This holds for
 	# an empty file too: what counts is that the decryption worked.)
-	echo "sops clean filter: content unchanged, reusing existing encrypted blob for ${FILENAME}" >&2
+	echo "sops clean filter: content unchanged, reusing existing encrypted blob for ${SHOWN_NAME}" >&2
 	# A copy encrypted for other keys does not bring its recipients along.
 	if [[ -n "${INPUT_WAS_CIPHERTEXT}" ]]; then
 		echo "  Its recipients are not taken over. To change recipients: edit .sops.yaml, run rekey.sh" >&2
@@ -679,7 +698,7 @@ if [[ "${SGF_NUL_COUNT}" == "0" && "${EXISTING_DECRYPTED}" == "${INPUT}" ]]; the
 	remember "${STORED_ID}"
 else
 	# Content changed: encrypt the new version.
-	echo "sops clean filter: content changed, re-encrypting ${FILENAME}" >&2
+	echo "sops clean filter: content changed, re-encrypting ${SHOWN_NAME}" >&2
 	KEYS_BEFORE="${EXISTING_ENCRYPTED}"
 	KEYS_BEFORE_FORMAT="${STORE_FORMAT}"
 	encrypt_input

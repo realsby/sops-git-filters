@@ -1,8 +1,10 @@
 name: tests
 
-# Runs shellcheck and tests/run.sh. The tests use throwaway age keys in
-# throwaway repositories: no secret and no cloud credential is needed,
-# and after the tools are downloaded nothing touches the network.
+# Runs shellcheck and tests/run.sh. The tests use throwaway age and PGP
+# keys in throwaway repositories: no secret and no cloud credential is
+# needed, and after the tools are downloaded nothing touches the network.
+# The PGP tests need gpg: the runner images have it, the Alpine jobs
+# install it, and SGF_NO_SKIP=1 fails a job where they skip themselves.
 
 on:
   push:
@@ -30,8 +32,8 @@ jobs:
     env:
       # Pinned: the shellcheck on the runner image changes with the image,
       # and its findings change with its version.
-      SHELLCHECK_VERSION: "0.11.0"
-      SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+      SHELLCHECK_VERSION: "0.12.0"
+      SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,8 +147,105 @@ jobs:
           git cat-file blob HEAD:.env | grep -q 'ENC\[AES256_GCM,'
           "${tool}/encryption-guard.sh"
 
+  # The action of action.yml, from this checkout (uses: ./), the way a
+  # consuming repository runs it after actions/checkout. In a clone of a
+  # repository whose secret the clean filter encrypted, it must pass;
+  # after a plaintext secret was committed there without the filters, the
+  # same step on the same clone must fail. Not a required check.
+  action:
+    name: guard action (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    env:
+      SOPS_VERSION: "3.13.3"
+      # The throwaway repositories commit as this.
+      GIT_AUTHOR_NAME: ci
+      GIT_AUTHOR_EMAIL: ci@example.invalid
+      GIT_COMMITTER_NAME: ci
+      GIT_COMMITTER_EMAIL: ci@example.invalid
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download sops, age and prek (SHA-256 verified)
+        run: |
+          temp="${RUNNER_TEMP}"
+          # Windows: the runner gives a Windows path, Git Bash runs the step.
+          if command -v cygpath >/dev/null 2>&1; then
+            temp="$(cygpath -u "${temp}")"
+          fi
+          tests/ci-install-tools.sh "${SOPS_VERSION}" "${temp}/tools"
+      - name: Make a repository with an encrypted secret, and a clone of it
+        run: |
+          tool="${PWD}"
+          temp="${RUNNER_TEMP}"
+          if command -v cygpath >/dev/null 2>&1; then
+            temp="$(cygpath -u "${temp}")"
+          fi
+          export PATH="${temp}/tools:${PATH}"
+          export SOPS_AGE_KEY_FILE="${temp}/age-key.txt"
+          age-keygen -pq=false -o "${SOPS_AGE_KEY_FILE}" 2>/dev/null
+          # As in tests/lib.sh: a commit starts `git maintenance run
+          # --auto` in the background, and with git 2.54 it can pack the
+          # loose objects while the clone below copies them ("failed to
+          # copy file"). The runner is thrown away after the job.
+          git config --global maintenance.auto false
+          git config --global gc.auto 0
+
+          git init -q "${temp}/encrypted"
+          cd "${temp}/encrypted"
+          printf 'creation_rules:\n  - age: %s\n' "$(age-keygen -y "${SOPS_AGE_KEY_FILE}")" >.sops.yaml
+          cp "${tool}/examples/gitattributes" .gitattributes
+          "${tool}/install.sh"
+          printf 'TOKEN=not-a-real-secret\n' >.env
+          git add .sops.yaml .gitattributes .env
+          git commit -q -m "an encrypted secret"
+          git cat-file blob HEAD:.env | grep -q 'ENC\[AES256_GCM,'
+
+          # A clone where install.sh never ran, as a teammate's.
+          git clone -q "${temp}/encrypted" "${temp}/clone"
+      - name: The action passes the clone with the encrypted secret
+        uses: ./
+        with:
+          working-directory: ${{ runner.temp }}/clone
+      - name: Commit a plaintext secret in the clone, without the filters
+        run: |
+          clone="${RUNNER_TEMP}/clone"
+          if command -v cygpath >/dev/null 2>&1; then
+            clone="$(cygpath -u "${clone}")"
+          fi
+          cd "${clone}"
+          # No filter is configured here: git add stores plaintext.
+          printf 'TOKEN=not-a-real-secret\n' >prod.env
+          git add prod.env
+          git commit -q -m "a plaintext secret"
+          git cat-file blob HEAD:prod.env | grep -qx 'TOKEN=not-a-real-secret'
+      - name: The action fails the same clone now
+        id: plaintext
+        continue-on-error: true
+        uses: ./
+        with:
+          working-directory: ${{ runner.temp }}/clone
+      - name: Check that the step above failed
+        env:
+          OUTCOME: ${{ steps.plaintext.outcome }}
+        run: |
+          if [[ "${OUTCOME}" != failure ]]; then
+            echo "::error::the action let a plaintext secret through (outcome: ${OUTCOME})"
+            exit 1
+          fi
+      # This checkout has no SOPS-managed file: the guard has nothing to
+      # block, and the step shows that the default directory is found.
+      - name: The action passes the workspace by default
+        uses: ./
+
   # Git for Windows: the scripts run in its bash (MSYS2), git and sops
-  # are Windows programs. Not a required check.
+  # are Windows programs. A required check: its job names are in the
+  # ruleset of main.
   windows:
     name: tests (windows-latest, Git Bash, sops 3.13.3, ${{ matrix.keys }})
     runs-on: windows-latest
@@ -165,6 +264,7 @@ jobs:
       # nothing; a file of mode 000 is readable), symbolic links (ln -s
       # copies), file names with : \ * ? " | or a control character.
       SGF_ALLOW_SKIP: >-
+        test_clean_applies_path_rules_through_a_symlinked_path
         test_clean_cache_is_not_used_when_its_directory_is_open_or_a_symlink
         test_clean_cache_without_a_sha256_tool
         test_lib_cache_private
@@ -199,6 +299,8 @@ jobs:
         test_install_and_preflight_ignore_pathspec_settings_of_the_caller
         test_install_keeps_the_group_of_the_working_copy
         test_names_awkward_file_names_round_trip
+        test_names_with_control_characters_are_quoted_in_messages
+        test_names_stay_quoted_when_the_caller_exports_xpg_echo
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -213,8 +315,8 @@ jobs:
           tests/run.sh
 
   # Alpine, where awk, sed, grep, find and the rest are busybox: the
-  # scripts must not need GNU tools, nor the awk of macOS. Not a
-  # required check.
+  # scripts must not need GNU tools, nor the awk of macOS. A required
+  # check: its job names are in the ruleset of main.
   busybox:
     name: tests (Alpine 3.24, busybox awk, ${{ matrix.keys }})
     runs-on: ubuntu-24.04
@@ -243,7 +345,8 @@ jobs:
             --env SGF_NO_SKIP=1 --env SGF_HOOK_RUNNER=prek \
             --env SGF_AGE_KEYS="${SGF_AGE_KEYS}" \
             "${ALPINE_IMAGE}" sh -euc '
-              apk add --no-cache --quiet bash git
+              # gnupg: for the PGP tests
+              apk add --no-cache --quiet bash git gnupg
               # What this job is for: awk must be the one of busybox.
               awk="$(readlink -f "$(command -v awk)")"
               if [ "${awk}" != /bin/busybox ]; then
@@ -261,7 +364,8 @@ jobs:
             '
 
   # git 2.18, the oldest git the README names, from the packages of
-  # Alpine 3.8 (with bash 4.4 and busybox 1.28). Not a required check.
+  # Alpine 3.8 (with bash 4.4 and busybox 1.28). Not a required check:
+  # the package repository of Alpine 3.8 can disappear.
   git-2-18:
     name: tests (git 2.18, Alpine 3.8, ${{ matrix.keys }})
     runs-on: ubuntu-24.04
@@ -290,7 +394,8 @@ jobs:
             --env SGF_AGE_KEYS="${SGF_AGE_KEYS}" \
             --env SGF_ALLOW_SKIP="${ALLOW_SKIP}" \
             "${ALPINE_IMAGE}" sh -euc '
-              apk add --no-cache --quiet bash git
+              # gnupg: for the PGP tests
+              apk add --no-cache --quiet bash git gnupg
               # What this job is for: git must be 2.18.
               version="$(git --version)"
               case "${version}" in
@@ -314,7 +419,9 @@ jobs:
           # with 2.26, the post-commit hook after cherry-pick and revert
           # with 2.25. A merge through the merge driver needs the ort
           # strategy: the default of merge, rebase and cherry-pick since
-          # 2.34, of stash pop since 2.37 (README, Requirements).
+          # 2.34, of stash pop since 2.37 (README, Requirements). prek runs
+          # `git diff --no-relative` from 0.5.4 on, an option of git 2.28:
+          # the hook tests that commit through it skip themselves too.
           ALLOW_SKIP: >-
             test_guard_names_attr_tree_when_plaintext_is_staged
             test_layout_sparse_checkout
@@ -331,3 +438,6 @@ jobs:
             test_layout_tool_path_that_needs_quoting_outside_the_repo
             test_layout_non_ascii_tool_path_inside_the_repo
             test_layout_non_ascii_tool_path_outside_the_repo
+            test_precommit_stash_keeps_unstaged_edits_of_a_secret
+            test_precommit_guard_blocks_plaintext_in_a_clone_without_filters
+            test_precommit_guard_from_the_manifest_of_a_hook_repository

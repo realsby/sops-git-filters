@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Updates come on Monday morning, all in one pull request, which then stays as it is until the next Monday. A release is taken once it is a week old: a tag that was pushed by mistake or by an attacker is usually withdrawn by then. Security fixes come at once, in a pull request of their own. By hand: sops, age, prek and shellcheck, whose SHA-256 sums Renovate cannot compute, and the Alpine images, which sit in env values that Renovate does not read (Alpine 3.8 stays on purpose: it brings git 2.18).",
+  "description": "Updates come on Monday morning, all in one pull request, which then stays as it is until the next Monday. A release is taken once it is a week old: a tag that was pushed by mistake or by an attacker is usually withdrawn by then. Security fixes come at once, in a pull request of their own. By hand: sops, age, prek and shellcheck, whose SHA-256 sums Renovate cannot compute (a new release of one of them is listed on the Dependency Dashboard, see below), and the Alpine images, which sit in env values that Renovate does not read (Alpine 3.8 stays on purpose: it brings git 2.18).",
   "extends": [
     "config:recommended",
     "helpers:pinGitHubActionDigests",
@@ -12,6 +12,51 @@
   "minimumReleaseAge": "7 days",
   "automerge": false,
   "separateMajorMinor": false,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "sops: the newest version the tests run with, in the matrix and in the jobs that run one version. The first version of the matrix is the oldest that install.sh accepts: it changes with install.sh, not with a release of sops.",
+      "managerFilePatterns": ["/^\\.github/workflows/tests\\.yml$/"],
+      "matchStrings": [
+        "sops: \\[\"[0-9.]+\", \"(?<currentValue>[0-9.]+)\"\\]",
+        "SOPS_VERSION: \"(?<currentValue>[0-9.]+)\""
+      ],
+      "depNameTemplate": "getsops/sops",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "shellcheck, in the shellcheck job",
+      "managerFilePatterns": ["/^\\.github/workflows/tests\\.yml$/"],
+      "matchStrings": ["SHELLCHECK_VERSION: \"(?<currentValue>[0-9.]+)\""],
+      "depNameTemplate": "koalaman/shellcheck",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "age, as tests/ci-install-tools.sh downloads it",
+      "managerFilePatterns": ["/^tests/ci-install-tools\\.sh$/"],
+      "matchStrings": ["AGE_VERSION=\"(?<currentValue>[0-9.]+)\""],
+      "depNameTemplate": "FiloSottile/age",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "prek, as tests/ci-install-tools.sh downloads it",
+      "managerFilePatterns": ["/^tests/ci-install-tools\\.sh$/"],
+      "matchStrings": ["PREK_VERSION=\"(?<currentValue>[0-9.]+)\""],
+      "depNameTemplate": "j178/prek",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "semver"
+    }
+  ],
   "packageRules": [
     {
       "description": "One pull request for all updates, major ones included",
@@ -22,6 +67,12 @@
       "description": "The runner images stay: the required checks on main carry ubuntu-24.04 and macos-15 in their names, so a pull request that changes them can never pass",
       "matchDatasources": ["github-runners"],
       "enabled": false
+    },
+    {
+      "description": "sops, age, prek and shellcheck (the custom managers above) get no pull request: a new release is listed on the Dependency Dashboard as pending approval, and the version and its SHA-256 sums are updated by hand. Ticking its box there opens a pull request with the new version alone, which fails until the sums are added. Out of the group above: a group that holds one update that waits for approval waits as a whole.",
+      "matchManagers": ["custom.regex"],
+      "groupName": null,
+      "dependencyDashboardApproval": true
     }
   ]
 }
