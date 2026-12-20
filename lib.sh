@@ -32,15 +32,24 @@
 # shellcheck disable=SC2034  # read by install.sh
 SGF_VERSION="4.1.0"
 
-# Oldest sops this tool accepts: the first release that reads both kinds
-# of age key, X25519 (age1...) and post-quantum (age1pq1...), which
-# age-keygen writes by itself from age 1.4.0 on. sops 3.11.0 does not only
-# fail to decrypt with a post-quantum key: one such key in a key file, and
-# it uses none of the others in that file either. (Support came with
-# 3.12.0, whose release failed: the tag exists, without binaries, and
-# 3.12.1 is the same code.)
+# Oldest sops this tool accepts: the first release that keeps to
+# SOPS_HC_VAULT_ALLOWLIST, the Vault addresses it may contact. The
+# scripts read the key services a stored document names before they
+# start sops (see "The key services a clone may contact" below), but the
+# keys sops encrypts for come from .sops.yaml, which no script reads the
+# way sops does. With that variable, which sgf_allow_load sets, sops
+# itself refuses a Vault outside the list before it sends a token there.
+# sops 3.12 ignores the variable.
 #
-# Never go below 3.11.0, whatever the keys. Up to 3.10.2, sops applies a
+# Never go below 3.12.1, whatever the list: it is the first release that
+# reads both kinds of age key, X25519 (age1...) and post-quantum
+# (age1pq1...), which age-keygen writes by itself from age 1.4.0 on. sops
+# 3.11.0 does not only fail to decrypt with a post-quantum key: one such
+# key in a key file, and it uses none of the others in that file either.
+# (Support came with 3.12.0, whose release failed: the tag exists,
+# without binaries, and 3.12.1 is the same code.)
+#
+# Nor below 3.11.0, whatever the keys. Up to 3.10.2, sops applies a
 # creation rule's encrypted_regex / unencrypted_regex / encrypted_suffix /
 # unencrypted_suffix to the single "data" key of the binary store, and
 # when the rule does not select that key the whole file is stored in
@@ -52,7 +61,7 @@ SGF_VERSION="4.1.0"
 # as the file: on Windows sops is a Windows program, and Git Bash hands
 # it that path as C:\proc\self\fd\0, which does not exist there.
 # shellcheck disable=SC2034  # read by install.sh and clean-filter.sh
-SGF_MIN_SOPS_VERSION="3.12.1"
+SGF_MIN_SOPS_VERSION="3.13.0"
 
 # ── Storage format ────────────────────────────────────────────────
 # sgf_store_format <repo root>
@@ -614,6 +623,58 @@ function print_key(group, type,    name) {
 function shown(k) {
 	return (k ~ /^[A-Za-z0-9_]+$/ && length(k) <= 40) ? ": " k : ""
 }
+# True for a name that the list of allowed key services can be compared
+# with (sgf_doc_services): not empty, and made of A-Z a-z 0-9 and
+# . _ : / @ + = , [ ] - only. What sops writes for an ARN, a resource id
+# or an address of a key service has no other character. A backslash is
+# left out on purpose: sops reads "\u0068" in a json string and "\n" in a
+# dotenv value as one character, and this check sees them as written.
+function safe_name(s,    t) {
+	if (s == "") return 0
+	t = s
+	gsub("[A-Za-z0-9._:/@+=,-]", "", t)
+	gsub(/\[/, "", t)
+	gsub(/\]/, "", t)
+	return t == ""
+}
+# True for the ARN of an AWS KMS key or alias in the form AWS gives it:
+# six fields, the region and the account in the fourth and fifth. sops
+# finds the region with a looser pattern, "kms:(.+):[0-9]+:(key|alias)/",
+# which takes everything up to the LAST such place: in
+# "arn:aws:kms:eu-central-1:111111111111:@host/x:1:key/k" its region
+# is "eu-central-1:111111111111:@host/x", and a value of the list that
+# ends in "*" after the account would allow that name. With exactly this
+# form the two readings are the same.
+function kms_arn(s) {
+	return s ~ "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]+:(key|alias)/[A-Za-z0-9_/-]+$"
+}
+# The ARN of an IAM role, in the same strict form.
+function role_arn(s) {
+	return s ~ "^arn:aws[a-z-]*:iam::[0-9]+:role/[A-Za-z0-9+=,.@_/-]+$"
+}
+# One line per key entry that makes sops contact a key service, from its
+# fields in F, each line once: what sgf_doc_services prints. An age or a
+# PGP key is used on this machine and gets no line. "? <type>" stands for
+# an entry whose name cannot be compared, or that holds a field value
+# that is no string (F_ODD): never allowed.
+function print_service(type,    name, line) {
+	if (type == "age" || type == "pgp") return
+	if (type == "kms") name = F["arn"]
+	else if (type == "gcp_kms") name = F["resource_id"]
+	else if (type == "hckms") name = F["key_id"]
+	else if (type == "hc_vault") name = F["vault_address"]
+	else if (type == "azure_kv") name = F["vault_url"]
+	line = type " " name
+	if (F_ODD || !safe_name(name) || (type == "kms" && !kms_arn(name))) line = "? " type
+	else if (type == "kms" && F["role"] != "") {
+		if (role_arn(F["role"])) line = line " " F["role"]
+		else line = "? " type
+	}
+	if (!(line in SERVICE_SEEN)) {
+		SERVICE_SEEN[line] = 1
+		print line
+	}
+}
 '
 
 # ── json store ────────────────────────────────────────────────────
@@ -746,6 +807,8 @@ function on_scalar(t,    kind, k) {
 		    (kind == "meta" && k != "mac_only_encrypted" && k != "shamir_threshold")) {
 			fail("a value of the wrong kind" shown(k)); return
 		}
+		# A field of a key entry that is no string: sops writes none.
+		if (kind == "entry") F_ODD = 1
 	}
 	if (access && !own_field(kind, k)) print "\"" k "\": " t
 	St[depth] = "e"
@@ -777,6 +840,7 @@ function on_open(c,    kind, st, k) {
 		if (K[depth - 1] == "group") grouped = 1; else flat = 1
 		if (grouped && flat) { fail("keys both in \"key_groups\" and outside it"); return }
 		split("", F)
+		F_ODD = 0
 		push("entry", "k0", Type[depth])
 	} else if (c == "{" && kind == "groups") { ngroups++; push("group", "k0", "") }
 	else fail("a list inside a list")
@@ -788,7 +852,8 @@ function on_close(c,    kind, st) {
 	if (c == "}") {
 		if (!is_obj(kind) || (st != "k0" && st != "e")) { fail("it is not valid JSON"); return }
 		if (kind == "doc" && ndoc != 2) { fail("\"data\" and \"sops\" are not both there"); return }
-		if (kind == "entry" && keys) print_key(group, Type[depth])
+		if (kind == "entry" && keys == 2) print_service(Type[depth])
+		else if (kind == "entry" && keys) print_key(group, Type[depth])
 	} else if (is_obj(kind) || (st != "v0" && st != "e")) {
 		fail("it is not valid JSON"); return
 	}
@@ -1298,6 +1363,346 @@ sgf_doc_keys() {
 	dotenv) awk "${SGF_AWK_META}${SGF_AWK_DOTENV_KEYS}" ;;
 	*) return 1 ;;
 	esac
+}
+
+# ── The key services a clone may contact ──────────────────────────
+# A SOPS document says in clear which key holds its data key, and sops
+# asks the service it finds there: a KMS key in any account, a Vault at
+# any address, with the credentials of whoever runs git. A blob of a
+# branch that was only fetched is enough: git diff and git log -p run the
+# smudge filter on it. So every script reads the key services a document
+# names BEFORE it starts sops, and starts sops only when the clone allows
+# each of them. An age or a PGP key is used on this machine: always
+# allowed.
+#
+# The list is the multi-valued git setting sops-git-filters.allow, read
+# as git reads any setting (install.sh writes it into .git/config; a
+# value in the user's own config counts for every clone). Never a
+# tracked file: a branch could add its own key service to that. One
+# value is one of
+#
+#   kms <ARN>                  that AWS KMS key, used without a role
+#   kms <ARN> <role ARN>       that key, through that role (sts:AssumeRole)
+#   gcp_kms <resource id>      that GCP KMS key
+#   hckms <key id>             that Huawei Cloud KMS key (region:uuid)
+#   hc_vault <address>         every key of the Vault at that address
+#   azure_kv <vault URL>       every key of that Azure Key Vault
+#   none                       nothing; it only says that the list is set
+#   any                        every key service: sops is started on any
+#                              blob, as before v5.0.0
+#
+# A value is compared with what the document holds, character for
+# character: no upper and lower case folded, no port added, no slash
+# dropped. An ARN, a role, a resource id or a key id may end in "*",
+# which stands for any rest ("kms arn:aws:kms:eu-central-1:111111111111:*":
+# every key of that account in that region). An address is always
+# compared whole: a prefix of a host name is the start of other hosts.
+#
+# Not on the list, and why:
+#   aws_profile of a kms entry   it picks one of the user's own profiles;
+#                                the call still goes to AWS, for an
+#                                allowed key
+#   context of a kms entry       a parameter of that call
+#   the key inside a Vault or    the credential goes to the address, and
+#   an Azure Key Vault           the address is what is allowed
+
+# The awk program behind sgf_doc_services for the dotenv format. It reads
+# the sops_ lines as sops does, and nothing loosely. sops takes more
+# spellings than it writes: "sops_HC_VAULT__list_00__map_VAULT_ADDRESS"
+# names the address of a Vault entry too (tried with 3.13.0 and 3.13.3),
+# and on two lines with one key it fails (3.12 kept the last). So a
+# sops_ key that is not, to the letter, one sops writes, or that appears
+# twice, gives "? metadata": which keys sops would read cannot be told.
+# No CR is dropped from a line end: sops keeps it in the value.
+# shellcheck disable=SC2016  # $0 and friends belong to awk
+SGF_AWK_DOTENV_SERVICES='
+function plain_index(s) { return s ~ /^(0|[1-9][0-9]*)$/ }
+substr($0, 1, 5) == "sops_" {
+	eq = index($0, "=")
+	if (eq == 0) { odd = 1; next }
+	key = substr($0, 1, eq - 1)
+	if (key in seen_key) { odd = 1; next }
+	seen_key[key] = 1
+	r = substr(key, 6)
+	if (meta_scalar(r)) next
+	g = ""
+	if (match(r, /^key_groups__list_[0-9]+__map_/)) {
+		g = substr(r, 18, RLENGTH - 23)
+		r = substr(r, RLENGTH + 1)
+		if (!plain_index(g)) { odd = 1; next }
+	}
+	p = index(r, "__list_")
+	if (p == 0) { odd = 1; next }
+	type = substr(r, 1, p - 1)
+	r = substr(r, p + 7)
+	if (!meta_keytype(type) || !match(r, /^[0-9]+__map_/)) { odd = 1; next }
+	entry = substr(r, 1, RLENGTH - 6)
+	field = substr(r, RLENGTH + 1)
+	if (!plain_index(entry)) { odd = 1; next }
+	if (substr(field, 1, 13) == "context__map_") {
+		if (type != "kms" || length(field) == 13) odd = 1
+		next
+	}
+	if (field == "context" || !meta_entry(type, field)) { odd = 1; next }
+	id = g SUBSEP type SUBSEP entry
+	if (!(id in seen)) { seen[id] = 1; order[++count] = id }
+	V[id, field] = substr($0, eq + 1)
+}
+END {
+	if (odd) print "? metadata"
+	nf = split("arn role resource_id key_id vault_address vault_url", field_name, " ")
+	for (i = 1; i <= count; i++) {
+		split(order[i], part, SUBSEP)
+		split("", F)
+		for (j = 1; j <= nf; j++) if ((order[i], field_name[j]) in V) F[field_name[j]] = V[order[i], field_name[j]]
+		print_service(part[2])
+	}
+}
+'
+
+# sgf_doc_services <format>   (SOPS document on stdin)
+# Prints the key services the document makes sops contact, each once, in
+# the form of a value of the list: "kms <ARN>", "kms <ARN> <role>",
+# "hc_vault <address>" and so on. "? <type>" stands for an entry whose
+# name cannot be compared (see safe_name), "? metadata" for dotenv
+# metadata that cannot be read to the letter. Nothing for a document
+# with age and PGP keys only. Fails for json input that is not a SOPS
+# document: sops must not be started on it, whatever it holds. For
+# dotenv every text is read: a line that does not start with "sops_"
+# names no key.
+#
+# It lists every entry of the document, in key groups and outside them;
+# sops reads one or the other. The whole input is read, so the writer
+# never gets a broken pipe. The scripts call it through sgf_services.
+sgf_doc_services() {
+	case "$1" in
+	json) awk -v keys=2 "${SGF_AWK_IS_TOKEN}${SGF_AWK_META}${SGF_AWK_JSON}" ;;
+	dotenv) awk "${SGF_AWK_META}${SGF_AWK_DOTENV_SERVICES}" ;;
+	*) cat >/dev/null && return 1 ;;
+	esac
+}
+
+# sgf_services <format> <document>
+# The lines of sgf_doc_services for a document held in a variable, after
+# a look at its bytes that bash does itself. Not every awk hands a
+# program the bytes of its input: the awk of macOS ends a line at a NUL
+# byte, and the awk of Git for Windows drops the CR of a CR LF (seen in
+# CI), while sops reads them all. So:
+#
+#   - A control character other than tab, LF and CR gives "? bytes":
+#     never allowed. sops writes none into a document (in json they are
+#     escaped, and a dotenv value is ciphertext), and what an awk makes
+#     of one (the end of the file, say) is not known for every awk. A
+#     variable holds no NUL byte; the callers count those.
+#   - In the dotenv format a CR becomes the byte 1 before awk reads the
+#     document, so every awk sees one where sops does: a name with a CR
+#     at its end is not the name without it. (In json a CR outside a
+#     string is white space for sops and for the check, and inside a
+#     string both refuse it.)
+sgf_services() {
+	local doc="$2" cr=$'\r' mark=$'\001'
+	case "${doc}" in
+	*[$'\001'-$'\010'$'\013'$'\014'$'\016'-$'\037'$'\177']*)
+		printf '? bytes\n'
+		return 0
+		;;
+	esac
+	if [[ "$1" == "dotenv" && "${doc}" == *"${cr}"* ]]; then
+		# Unquoted variables: bash 3.2 keeps the quotes of "$cr" otherwise.
+		doc="${doc//${cr}/${mark}}"
+	fi
+	printf '%s' "${doc}" | sgf_doc_services "$1"
+}
+
+# The name of the setting, and what sgf_allow_load read: SGF_ALLOW holds
+# one value per line, SGF_ALLOW_ANY is 1 when one of them is "any".
+SGF_ALLOW_KEY="sops-git-filters.allow"
+SGF_ALLOW=""
+SGF_ALLOW_ANY=""
+
+# sgf_allow_load [<directory of the repository>]
+# Reads the list. Call it once before the first sgf_services_refused,
+# and before sops is started for anything.
+#
+# It also hands the Vault addresses of the list to sops itself, in
+# SOPS_HC_VAULT_ALLOWLIST ("none" when the list has none). sops then
+# refuses every other Vault address: also one that .sops.yaml names when
+# sops encrypts, which no script here can read beforehand. Every sops
+# this tool accepts knows the variable (SGF_MIN_SOPS_VERSION). sops
+# takes an address that starts with one of the list and a slash too: a
+# path on the same server. With "any" the variable is left as the
+# caller has it. Only an address with a host after "://" is handed over
+# (or the path of a socket, unix:///...): sops reads the words "all" and
+# "none" in that variable as settings, and "https://" alone as the start
+# of every address. A document can name any of them as its Vault
+# address, and the first list is read from documents.
+sgf_allow_load() {
+	local line type name rest vaults=""
+	SGF_ALLOW="$(git -C "${1:-.}" config --get-all "${SGF_ALLOW_KEY}" 2>/dev/null || true)"
+	SGF_ALLOW_ANY=""
+	while IFS= read -r line; do
+		read -r type name rest <<<"${line}" || true
+		if [[ "${type}" == "any" && -z "${name}" ]]; then
+			SGF_ALLOW_ANY=1
+		elif [[ "${type}" == "hc_vault" && -z "${rest}" && "${name}" != *,* ]] &&
+			[[ "${name}" == *://[!/]* || "${name}" == unix:///?* ]]; then
+			vaults="${vaults:+${vaults},}${name}"
+		fi
+	done <<<"${SGF_ALLOW}"
+	[[ -z "${SGF_ALLOW_ANY}" ]] || return 0
+	export SOPS_HC_VAULT_ALLOWLIST="${vaults:-none}"
+}
+
+# sgf_allow_match <value of the list> <name> : the same text, or, when
+# the value ends in "*", a name that starts with what stands before it.
+sgf_allow_match() {
+	if [[ "$1" == *\* ]]; then
+		[[ "${2:0:$((${#1} - 1))}" == "${1%\*}" ]]
+	else
+		[[ "$2" == "$1" ]]
+	fi
+}
+
+# sgf_service_allowed <a line of sgf_doc_services>
+# True when a value of the list allows that key service.
+sgf_service_allowed() {
+	local type name role rest line a_type a_name a_role a_rest
+	[[ -z "${SGF_ALLOW_ANY}" ]] || return 0
+	read -r type name role rest <<<"$1" || true
+	[[ "${type}" != "?" && -n "${name}" && -z "${rest}" ]] || return 1
+	while IFS= read -r line; do
+		read -r a_type a_name a_role a_rest <<<"${line}" || true
+		[[ "${a_type}" == "${type}" && -n "${a_name}" && -z "${a_rest}" ]] || continue
+		case "${type}" in
+		kms)
+			# An entry without a role: a value without one. An entry with
+			# a role: a value that names it.
+			sgf_allow_match "${a_name}" "${name}" || continue
+			if [[ -z "${role}" && -z "${a_role}" ]]; then
+				return 0
+			fi
+			if [[ -n "${role}" && -n "${a_role}" ]] && sgf_allow_match "${a_role}" "${role}"; then
+				return 0
+			fi
+			;;
+		gcp_kms | hckms)
+			if [[ -z "${role}${a_role}" ]] && sgf_allow_match "${a_name}" "${name}"; then
+				return 0
+			fi
+			;;
+		hc_vault | azure_kv)
+			# An address: the whole of it, no "*".
+			if [[ -z "${role}${a_role}" && "${a_name}" == "${name}" ]]; then
+				return 0
+			fi
+			;;
+		esac
+	done <<<"${SGF_ALLOW}"
+	return 1
+}
+
+# sgf_services_refused <format> <document>
+# The question every script asks before it starts sops on a document.
+# Returns
+#   0  every key service the document names is allowed: start sops
+#   1  at least one is not: they are printed, one per line, as
+#      sgf_services prints them. Do not start sops.
+#   2  json input that is not a SOPS document: its keys cannot be read.
+#      Do not start sops.
+# With "any" in the list the document is not looked at: 0.
+sgf_services_refused() {
+	local services line refused=""
+	[[ -z "${SGF_ALLOW_ANY}" ]] || return 0
+	services="$(sgf_services "$1" "$2")" || return 2
+	# The lines are taken apart by bash alone, not read from a here-string:
+	# bash keeps that in a temporary file (always before 5.1), and a loop
+	# whose input cannot be made (a full disk, no directory to write to)
+	# is skipped, as if the document named nothing: bash prints a line
+	# about the file, and goes on.
+	while [[ -n "${services}" ]]; do
+		line="${services%%$'\n'*}"
+		if [[ "${services}" == *$'\n'* ]]; then
+			services="${services#*$'\n'}"
+		else
+			services=""
+		fi
+		[[ -n "${line}" ]] || continue
+		sgf_service_allowed "${line}" || refused="${refused}${line}"$'\n'
+	done
+	[[ -n "${refused}" ]] || return 0
+	printf '%s' "${refused}"
+	return 1
+}
+
+# sgf_blob_services_refused <format> <object id> [git -C dir]
+# The same for a blob in the object store. Status 2 also when the blob
+# cannot be read. The callers have checked the blob with
+# sgf_blob_is_sops_doc, which counts its NUL bytes: the variable here
+# holds what sops will read.
+sgf_blob_services_refused() {
+	local doc
+	[[ -z "${SGF_ALLOW_ANY}" ]] || return 0
+	doc="$(git -C "${3:-.}" cat-file blob "$2" 2>/dev/null && printf x)" || return 2
+	sgf_services_refused "$1" "${doc%x}"
+}
+
+# sgf_refused_list <indent> <lines of sgf_services_refused>
+# The key services of a refusal, one per line, for a message.
+sgf_refused_list() {
+	local line
+	if [[ -z "$2" ]]; then
+		printf '%s%s\n' "$1" "its key entries could not be read: it is not a SOPS document in this format"
+		return 0
+	fi
+	while IFS= read -r line; do
+		case "${line}" in
+		"") ;;
+		"? metadata") printf '%s%s\n' "$1" "sops_ lines that sops does not write as they stand: which keys sops would read from them cannot be told" ;;
+		"? bytes") printf '%s%s\n' "$1" "control characters, which sops never writes: which keys sops would read from such a file cannot be told" ;;
+		"? kms") printf '%s%s\n' "$1" "a kms entry whose name cannot be compared: its ARN or its role is empty or not in the form AWS gives them" ;;
+		"? "*) printf '%s%s\n' "$1" "a ${line#? } entry whose name cannot be compared: it is empty, or holds a character outside A-Z a-z 0-9 . _ : / @ + = , [ ] -" ;;
+		*) printf '%s%s\n' "$1" "${line}" ;;
+		esac
+	done <<<"$2"
+}
+
+# sgf_allow_commands <indent> <lines of sgf_services_refused>
+# The git config line that allows each of them, ready to paste (a name
+# that reaches this line holds no quote: safe_name). Nothing for an entry
+# that cannot be compared: only "any" lets such a document through.
+sgf_allow_commands() {
+	local line
+	while IFS= read -r line; do
+		case "${line}" in
+		"" | "? "*) ;;
+		*) printf "%sgit config --local --add %s '%s'\n" "$1" "${SGF_ALLOW_KEY}" "${line}" ;;
+		esac
+	done <<<"$2"
+}
+
+# sgf_refusal <indent> <lines of sgf_services_refused>
+# What a script prints under its own first line when it does not start
+# sops: the key services, and what the user can do.
+sgf_refusal() {
+	sgf_refused_list "$1    " "$2"
+	printf '%s%s\n' "$1" "sops was not started: nothing was sent to a key service."
+	if [[ -z "${SGF_ALLOW}" ]]; then
+		# Not the line that allows this one key service: a list with one
+		# value would be a list, and install.sh would add nothing to it.
+		printf '%s%s\n' "$1" "This clone has no list yet (${SGF_ALLOW_KEY} is not set). install.sh writes one on its"
+		printf '%s%s\n' "$1" "next run, from the secrets of the default branch (origin/HEAD; in a clone without"
+		printf '%s%s\n' "$1" "that ref, of the commit that is checked out then). Run it, and repeat the command."
+		printf '%s%s\n' "$1" "README, \"Allowed key services\"."
+		return 0
+	fi
+	if [[ -n "$(sgf_allow_commands "" "$2")" ]]; then
+		printf '%s%s\n' "$1" "If that is a key service of this repository, allow it in this clone and repeat the command:"
+		sgf_allow_commands "$1    " "$2"
+		printf '%s%s\n' "$1" "If you did not expect it, do not: the file may come from someone who wants your"
+		printf '%s%s\n' "$1" "credentials sent there. README, \"Allowed key services\"."
+	else
+		printf '%s%s\n' "$1" "README, \"Allowed key services\"."
+	fi
 }
 
 # sgf_credential_hint <indent> [key type...]

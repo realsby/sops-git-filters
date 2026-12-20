@@ -25,11 +25,21 @@
 # ║  Needs decryption access (sops must read the data key with one   ║
 # ║  of the current recipients).                                     ║
 # ║                                                                  ║
+# ║  Key services: `sops updatekeys --yes` gets a stored blob only   ║
+# ║  when the list of this clone (the git setting                    ║
+# ║  sops-git-filters.allow, lib.sh) allows every key service it     ║
+# ║  names. The new keys come from .sops.yaml and are known only     ║
+# ║  from the result: one that names a key service outside the list  ║
+# ║  is not staged. ADDING a key service to .sops.yaml: add it to    ║
+# ║  the list first.                                                 ║
+# ║                                                                  ║
 # ║  --check needs no key: it runs `sops updatekeys` without --yes,  ║
 # ║  with stdin from /dev/null. sops compares the keys of the        ║
 # ║  document with those of its creation rule, prints the            ║
 # ║  difference and stops at its question, before it asks for the    ║
 # ║  data key. No key service is contacted, and nothing is staged.   ║
+# ║  So --check does not ask the list either: it works in a clone    ║
+# ║  without one (CI), and names the keys of any file.               ║
 # ║  sops matches the creation rules itself: this script never       ║
 # ║  parses .sops.yaml. Run it in CI next to the guard. It compares  ║
 # ║  the names of the keys as sops reads them; who can decrypt only  ║
@@ -128,6 +138,9 @@ if [[ ! -f .sops.yaml ]]; then
 	exit 1
 fi
 STORE_FORMAT="$(sgf_store_format "${PROJECT_ROOT}")" || exit 1
+# The key services this clone allows (lib.sh), read once before sops is
+# started for anything.
+sgf_allow_load
 
 # ── A private place for the ciphertext copies ────
 # Under .git, in tree/ with .sops.yaml copied next to them: sops matches
@@ -241,7 +254,7 @@ check_entry() {
 # writes is checked by hand: a file counts as re-keyed only when git
 # really took the new version.
 rekey_entry() {
-	local mode="$1" oid="$2" stage="$3" path="$4" shown copy new_oid output
+	local mode="$1" oid="$2" stage="$3" path="$4" shown copy new_oid output refused
 	# The name as the messages print it (lib.sh).
 	sgf_quote_name "${path}"
 	shown="${REPLY}"
@@ -257,13 +270,29 @@ rekey_entry() {
 			echo "FAILED  ${shown}: the stored version is not a SOPS document in the ${STORE_FORMAT} format (run install.sh for details)" >&2
 			failed=$((failed + 1))
 		elif [[ "${MODE}" == check ]]; then
+			# Before the list is asked: sops stops at its question here and
+			# contacts no key service, whatever the file names.
 			check_entry "${oid}" "${shown}" "${copy}"
+		elif ! refused="$(sgf_blob_services_refused "${STORE_FORMAT}" "${oid}")"; then
+			# sops updatekeys --yes asks the key service the stored version
+			# names for the data key: only one this clone allows.
+			echo "FAILED  ${shown}: the stored version names a key service that this clone does not allow:" >&2
+			sgf_refusal "          " "${refused}" >&2
+			failed=$((failed + 1))
 		elif ! output="$(sops --config "${TREE}/.sops.yaml" updatekeys --yes --input-type "${STORE_FORMAT}" "${copy}" 2>&1)"; then
 			echo "FAILED  ${shown}: sops updatekeys said:" >&2
 			# sops names the copy it was given, with the raw name in its path:
 			# its control characters become "?" (an ESC would reach the
 			# terminal), and every line stays indented under this one.
 			printf '%s\n' "${output}" | sed 's/[[:cntrl:]]/?/g; s/^/          /' >&2
+			# sops got the Vault addresses of the list from sgf_allow_load and
+			# refuses any other by itself, before it connects.
+			case "${output}" in
+			*"Allowlist does not allow"*)
+				echo "          .sops.yaml names a Vault that this clone does not allow. To allow it (README, \"Allowed key services\"):" >&2
+				echo "            git config --local --add ${SGF_ALLOW_KEY} 'hc_vault <address>'" >&2
+				;;
+			esac
 			failed=$((failed + 1))
 		elif ! new_oid="$(git hash-object --no-filters -- "${copy}")"; then
 			echo "FAILED  ${shown}: could not read what sops updatekeys wrote (see the message above)" >&2
@@ -272,6 +301,18 @@ rekey_entry() {
 			unchanged=$((unchanged + 1))
 		elif ! sgf_is_sops_doc "${STORE_FORMAT}" "$(cat "${copy}")"; then
 			echo "FAILED  ${shown}: sops updatekeys returned something that is not a SOPS document" >&2
+			failed=$((failed + 1))
+		elif ! refused="$(sgf_services_refused "${STORE_FORMAT}" "$(cat "${copy}")")"; then
+			# The new keys come from .sops.yaml, which no script here can
+			# read the way sops does: they are known only from the result.
+			# One that this clone would not decrypt is not staged.
+			echo "FAILED  ${shown}: .sops.yaml gives it a key service that this clone does not allow:" >&2
+			sgf_refused_list "              " "${refused}" >&2
+			echo "          sops has already asked it to encrypt the data key: .sops.yaml cannot be checked" >&2
+			echo "          beforehand. Nothing was staged for this file. If that is a key service of this" >&2
+			echo "          repository, allow it in this clone and run rekey.sh again:" >&2
+			sgf_allow_commands "              " "${refused}" >&2
+			echo "          README, \"Allowed key services\"." >&2
 			failed=$((failed + 1))
 		elif [[ "${MODE}" == dry-run ]]; then
 			echo "would re-key  ${shown}"

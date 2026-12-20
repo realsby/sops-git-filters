@@ -64,7 +64,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
         # the oldest sops install.sh accepts, and the newest tested
-        sops: ["3.12.1", "3.13.3"]
+        sops: ["3.13.0", "3.13.3"]
         # the age keys the tests make: X25519 (age1..., 62 characters), or
         # post-quantum (age1pq1..., about 2,000 characters), which a plain
         # age-keygen writes from age 1.4.0 on
@@ -301,6 +301,7 @@ jobs:
         test_names_awkward_file_names_round_trip
         test_names_with_control_characters_are_quoted_in_messages
         test_names_stay_quoted_when_the_caller_exports_xpg_echo
+        test_allow_refusals_name_a_file_as_git_prints_it
         test_harden_permissions_shows_a_control_character_as_a_question_mark
         test_harden_permissions_names_stay_as_they_are_with_xpg_echo
         test_merge_a_checkout_sweeps_where_the_path_has_a_newline

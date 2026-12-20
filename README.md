@@ -30,6 +30,7 @@ The tool is a few small bash scripts, with no daemon, no gpg and no key format o
 - [Merging secrets](#merging-secrets)
 - [Changing recipients (re-key)](#changing-recipients-re-key)
 - [When sops cannot decrypt: preflight and recovery](#when-sops-cannot-decrypt-preflight-and-recovery)
+- [Allowed key services](#allowed-key-services)
 - [Downgrading and removing](#downgrading-and-removing)
 - [Security model](#security-model)
 - [Repository policy](#repository-policy)
@@ -72,7 +73,7 @@ Git does not run these scripts from your checkout of the tool. `install.sh` copi
 
 ### The smudge filter
 
-`smudge-filter.sh` is one `sops decrypt` (the plaintext goes from `sops` straight to git). When that fails, it adds what to check for the kinds of key the file names and exits non-zero: git stops, and nothing is written in place of the secret. `install.sh` writes the storage format into the smudge command. The filter cannot read `.sops-filter.conf` itself, because in a new working tree git checks `.env` out before that file.
+`smudge-filter.sh` first reads which key services the stored blob names, and stops when the clone does not allow one of them: `sops` is not started ([Allowed key services](#allowed-key-services)). After that it is one `sops decrypt` (the plaintext goes from `sops` straight to git). When that fails, it adds what to check for the kinds of key the file names and exits non-zero: git stops, and nothing is written in place of the secret. `install.sh` writes the storage format into the smudge command. The filter cannot read `.sops-filter.conf` itself, because in a new working tree git checks `.env` out before that file.
 
 ### The clean filter
 
@@ -96,14 +97,15 @@ flowchart TD
 What `clean-filter.sh` does on every `git add`, step by step:
 
 1. No `sops` on PATH, or no `.sops.yaml`: **exit non-zero, and git aborts the add.** Plaintext is never stored.
-2. The input already is a SOPS document. If it is the ciphertext git holds (the stored blob of step 4, byte for byte or with CRLF line endings that `core.autocrlf` added: a working copy that was never decrypted), the filter stores that blob **unchanged**, with no key and no call to `sops`. Any other SOPS document must **decrypt with your keys**, or the add fails: a copy from another project, encrypted for that project's keys, or a forged one. Its plaintext then goes on to step 3 like any edit, so it is encrypted for the recipients in `.sops.yaml` and does not keep its own. Nothing is encrypted twice.
+2. The input already is a SOPS document. If it is the ciphertext git holds (the stored blob of step 4, byte for byte or with CRLF line endings that `core.autocrlf` added: a working copy that was never decrypted), the filter stores that blob **unchanged**, with no key and no call to `sops`. Any other SOPS document must **decrypt with your keys**, or the add fails: a copy from another project, encrypted for that project's keys, or a forged one. One that names a key service the clone does not allow is refused before `sops` starts ([Allowed key services](#allowed-key-services)). Its plaintext then goes on to step 3 like any edit, so it is encrypted for the recipients in `.sops.yaml` and does not keep its own. Nothing is encrypted twice.
 3. The file is new (not in the index or HEAD): encrypt it.
 4. The file exists: decrypt the stored blob and compare the plaintexts.
+   - The stored blob names a key service the clone does not allow: **exit non-zero**, before `sops` starts.
    - It cannot be decrypted (no key, expired cloud session): **exit non-zero** with the `sops` error. The filter never re-encrypts blindly.
    - Identical: output the **existing** ciphertext. There is no new IV, so there is no false diff.
    - Different: re-encrypt, for the keys `.sops.yaml` names now. When they are not those of the stored version, one line names the keys added and removed. A name of more than 200 characters (a post-quantum age recipient) is printed as its first 24 and last 8 characters and its length.
    - A run of the last 10 minutes answered the same question: give its answer again, without `sops` (see [What the clean filter remembers](#what-the-clean-filter-remembers)).
-5. Whatever `sops` returned is checked before git gets it: it must be a SOPS document with every value encrypted. If it is not, **exit non-zero**. (A creation rule with `encrypted_regex` and the like, or an old `sops`, can leave content in clear inside a valid-looking envelope.)
+5. Whatever `sops` returned is checked before git gets it: it must be a SOPS document with every value encrypted, and name no key service outside the list of the clone. If it is not, **exit non-zero**. (A creation rule with `encrypted_regex` and the like, or an old `sops`, can leave content in clear inside a valid-looking envelope.)
 
 `SOPS_FILTER_FORCE_REENCRYPT=1` skips the comparison in step 4 and always re-encrypts (a storage-format change, fresh data keys). It acts on every run of the filter in the git command it is set on, not only on the file you mean: git runs the filter for each managed file it checks again (one whose timestamp changed, or one it cannot trust its timestamp for). So set it on `git add` and commit without it: `SOPS_FILTER_FORCE_REENCRYPT=1 git add <file>`, then `git commit`. `git add <file>` stages that file only. On `git commit -a` the variable re-encrypts every managed file the commit checks again, and unchanged secrets are committed with new ciphertext: a diff nobody made. On a plain `git commit` it stages nothing new, and the extra runs cost only calls to `sops`.
 
@@ -174,7 +176,7 @@ flowchart LR
     INST["install.sh<br/>in your checkout of the tool"]
     subgraph gitdir [".git/ (the common git directory)"]
         COPY["sops-git-filters/<br/>the five scripts git runs"]
-        CFG["config<br/>filter.sops.*, diff.sops.*, merge.sops.*"]
+        CFG["config<br/>filter.sops.*, diff.sops.*, merge.sops.*,<br/>sops-git-filters.allow"]
         HOOKS["hooks/<br/>five permission hooks"]
     end
     INST -- copies --> COPY
@@ -184,7 +186,7 @@ flowchart LR
     HOOKS -. "run harden-permissions.sh" .-> COPY
 ```
 
-`install.sh` checks `sops` (3.12.1 or newer) and stops on a `filter.sops.process` setting from another git config file. It copies `lib.sh`, `clean-filter.sh`, `smudge-filter.sh`, `merge-driver.sh` and `harden-permissions.sh` into `.git/sops-git-filters/`, and writes the filter, diff and merge settings into `.git/config` (`filter.sops.clean`, `filter.sops.smudge`, `filter.sops.required=true`, `diff.sops.textconv=cat`, `merge.sops.driver` and others), plus `core.trustctime=false` unless you set that yourself. Then it decrypts the working copies that still hold the ciphertext git holds (a fresh clone), runs `harden-permissions.sh` once and writes the five permission hooks (see [File modes](#file-modes)). It exits 3 when something is left to do (see [Setup walkthrough](#setup-walkthrough)). `check.sh` compares a clone with all of this and changes nothing (see [Checking a clone](#checking-a-clone)).
+`install.sh` checks `sops` (3.13.0 or newer) and stops on a `filter.sops.process` setting from another git config file. It copies `lib.sh`, `clean-filter.sh`, `smudge-filter.sh`, `merge-driver.sh` and `harden-permissions.sh` into `.git/sops-git-filters/`, and writes the filter, diff and merge settings into `.git/config` (`filter.sops.clean`, `filter.sops.smudge`, `filter.sops.required=true`, `diff.sops.textconv=cat`, `merge.sops.driver` and others), plus `core.trustctime=false` unless you set that yourself. On its first run in a clone it also writes `sops-git-filters.allow`, the list of key services that `sops` may contact there: those the secrets of the default branch name ([Allowed key services](#allowed-key-services)). Then it decrypts the working copies that still hold the ciphertext git holds (a fresh clone), runs `harden-permissions.sh` once and writes the five permission hooks (see [File modes](#file-modes)). It exits 3 when something is left to do (see [Setup walkthrough](#setup-walkthrough)). `check.sh` compares a clone with all of this and changes nothing (see [Checking a clone](#checking-a-clone)).
 
 ### File modes
 
@@ -197,7 +199,7 @@ flowchart LR
   - **The permission hook after `git cherry-pick` and `git revert`** runs from git 2.25 on. Older git runs no hook after them, and the file keeps your umask mode until the next checkout, merge or commit.
   - **The guard before a merge commit** (the pre-merge-commit hook, see [The pre-commit guard](#the-pre-commit-guard)) runs from git 2.24 on. Older git runs no hook for a merge that needs no manual step.
   - **[`prek`](https://github.com/j178/prek) as the hook runner** needs git 2.28 from prek 0.5.4 on: it runs `git diff --no-relative`, and with older git every commit through it stops with `invalid option`.
-- [`sops`](https://github.com/getsops/sops) ≥ 3.12.1 on PATH (with GCP KMS, take 3.12.2 or newer: 3.12.1 also asks for the permission `serviceusage.services.use`). `install.sh` refuses older versions, for two reasons. `sops` 3.11.0 cannot decrypt with a post-quantum age key, and one such key in a key file makes it fail with every other key in that file too. And up to 3.10.2, `sops` stores the whole file in clear when the matching `.sops.yaml` rule uses `encrypted_regex`, `unencrypted_regex`, `encrypted_suffix` or `unencrypted_suffix`. Tested up to 3.13.3. The checks accept only the metadata fields `sops` writes up to that release: if a later `sops` adds a field, its documents are refused (never let through) and the message names the field. Update this tool then.
+- [`sops`](https://github.com/getsops/sops) ≥ 3.13.0 on PATH. `install.sh` refuses older versions, for three reasons. Before 3.13.0, `sops` does not keep to the Vault addresses a clone allows (`SOPS_HC_VAULT_ALLOWLIST`, see [Allowed key services](#allowed-key-services)): the `.sops.yaml` of a branch you checked out could make it send your Vault token to an address of that file's choice. `sops` 3.11.0 cannot decrypt with a post-quantum age key, and one such key in a key file makes it fail with every other key in that file too. And up to 3.10.2, `sops` stores the whole file in clear when the matching `.sops.yaml` rule uses `encrypted_regex`, `unencrypted_regex`, `encrypted_suffix` or `unencrypted_suffix`. Tested up to 3.13.3. The checks accept only the metadata fields `sops` writes up to that release: if a later `sops` adds a field, its documents are refused (never let through) and the message names the field. Update this tool then.
 - A SOPS key backend: [age](https://github.com/FiloSottile/age) (simplest; 1.3.0 or newer to make a post-quantum key), or any KMS SOPS supports
 
 ## Installation
@@ -345,6 +347,8 @@ git commit
 
 Verify before your first push: `git show :.env` must print SOPS ciphertext (`ENC[AES256_GCM,...`), never plaintext.
 
+**With a key service in `.sops.yaml`** (AWS KMS, GCP KMS, Azure Key Vault, Vault), allow it in this clone before the first `git add` of a secret: `install.sh` has just written a list that allows none, because no secret is committed yet, and the clean filter refuses what `sops` returns until the list holds the key service. The message prints the line; for a KMS key it is `git config --local --add sops-git-filters.allow 'kms arn:aws:kms:eu-central-1:123456789012:key/…'`. A clone made later needs no such step: its first `install.sh` takes the key services from the secrets of the default branch. See [Allowed key services](#allowed-key-services).
+
 **Wire it into your setup task** so that a new clone needs one command (example for [mise](https://mise.jdx.dev); Makefiles and justfiles work the same way):
 
 ```toml
@@ -357,7 +361,7 @@ pre-commit install -t pre-commit -t pre-merge-commit
 """
 ```
 
-`install.sh` exits 3 when the filters and hooks are installed but something is left to do: files it could not decrypt (no key, expired cloud session), files it did not decrypt because the working copy is reached through a symbolic link or a hard link or could not be replaced, files tracked in plaintext, a storage-format change that is not finished, file modes that `harden-permissions.sh` could not tighten, or a line in an attributes file that no commit carries that can change which files are encrypted (see [The pre-commit guard](#the-pre-commit-guard)). It prints which. A setup task that should carry on in that case can run `./utilities/sops-git-filters/install.sh || [ $? -eq 3 ]`. Exit status 1 means the filters were not set up (sops missing or too old, a bad `.sops-filter.conf`, a `filter.sops.process` setting outside `.git/config`, ...) and the repository is as it was, except that one whose filters were set up before gets `filter.sops.required=true` back, so that a failing filter still stops git. Two exits 1 come later. By then `.git/config` holds the new settings and `.git/sops-git-filters/` the scripts, but no hooks were installed. With the message "another git config file overrides the filter settings", a filter setting comes from a place that outranks `.git/config` (a worktree's config, `git -c`, `GIT_CONFIG_COUNT`), and no file was decrypted: remove the override and run `install.sh` again. With "git could not list the tracked files and their attributes", git could not read the index (its own message is above that line), and no file was decrypted that git did not list: fix what git reports and run `install.sh` again.
+`install.sh` exits 3 when the filters and hooks are installed but something is left to do: files it could not decrypt (no key, expired cloud session), files it did not decrypt because the working copy is reached through a symbolic link or a hard link or could not be replaced, files tracked in plaintext, files that name a key service the clone does not allow, a storage-format change that is not finished, file modes that `harden-permissions.sh` could not tighten, or a line in an attributes file that no commit carries that can change which files are encrypted (see [The pre-commit guard](#the-pre-commit-guard)). It prints which. A setup task that should carry on in that case can run `./utilities/sops-git-filters/install.sh || [ $? -eq 3 ]`. Exit status 1 means the filters were not set up (sops missing or too old, a bad `.sops-filter.conf`, a `filter.sops.process` setting outside `.git/config`, ...) and the repository is as it was, except that one whose filters were set up before gets `filter.sops.required=true` back, so that a failing filter still stops git. Two exits 1 come later. By then `.git/config` holds the new settings and `.git/sops-git-filters/` the scripts, but no hooks were installed. With the message "another git config file overrides the filter settings", a filter setting comes from a place that outranks `.git/config` (a worktree's config, `git -c`, `GIT_CONFIG_COUNT`), and no file was decrypted: remove the override and run `install.sh` again. With "git could not list the tracked files and their attributes", git could not read the index (its own message is above that line), and no file was decrypted that git did not list: fix what git reports and run `install.sh` again.
 
 The last line of the task, `check.sh`, prints one line per part of the setup and fails when one of them is not in place; it changes nothing (see [Checking a clone](#checking-a-clone)). `install.sh` takes no argument but `--help`, and refuses any other with exit status 1 before it changes anything. (Up to v4.0.x it read no argument at all, so a flag of a later release, `install.sh --check` for example, set up the clone without a word.)
 
@@ -403,7 +407,7 @@ Until step 3 is done, the clean filter and the guard refuse those files and name
 
 1. Clone the repo. The working tree now holds ciphertext for SOPS-managed files. That is expected: filters live in `.git/config`, which is not cloned.
 2. Get decryption access: receive the age private key (or have your cloud identity added to the KMS key policy) and put it where `sops` looks, see [step 1 of the walkthrough](#setup-walkthrough), or point `SOPS_AGE_KEY_FILE` at it. With a key service, sign in first (AWS: `aws sso login`; GCP: `gcloud auth application-default login`; Azure: `az login`; Vault: `vault login`).
-3. Run the setup task (or directly `./utilities/sops-git-filters/install.sh`). The install re-smudges the ciphertext files into plaintext in place.
+3. Run the setup task (or directly `./utilities/sops-git-filters/install.sh`). The install re-smudges the ciphertext files into plaintext in place. On this first run it also writes the list of key services the clone may contact, from the secrets of the default branch, and prints it: check that each line is a key service of yours ([Allowed key services](#allowed-key-services)).
 4. Sanity check: `./utilities/sops-git-filters/check.sh` ends with `result: ok`, `cat .env` shows plaintext, `git status` is clean, `git show :.env` shows ciphertext.
 
 If step 3 ends with `STILL ENCRYPTED IN THE WORKING TREE` and exit status 3, `sops` could not decrypt: its own error is printed above that list (no key, expired session). Fix it and re-run `install.sh`. Until then the files stay ciphertext in your working tree. That state is safe while each working copy is the ciphertext the index holds: git treats such a file as unchanged and the clean filter stores it as it is, without a key, so nothing is encrypted twice. A command that moves the index and leaves the working tree alone (`git reset HEAD~1`, `git reset <commit> -- <file>`, `git restore --staged --source=<commit>`, `git read-tree`) ends that: the working copy is then ciphertext that git no longer holds, which the filter must decrypt to check, so without your keys `git status`, `git diff`, `git add` and `git commit -a` fail on it with "… is a SOPS document that does not decrypt with your keys". That is on purpose: stored as it is, such a stale copy could replace whatever the index holds now, a newer secret for example. To get back without the keys, put the version git holds in its place with the `git cat-file blob <id> > <file>` line that error prints, or undo the command that moved the index; with the keys, `git status` works again and shows the file as modified (see [Troubleshooting](#troubleshooting), "… is a SOPS document that does not decrypt with your keys").
@@ -419,7 +423,7 @@ Git runs the copy of the scripts that `install.sh` put under `.git/`, not the ch
 ```
 
 ```
-ok    sops        sops 3.13.3 (3.12.1 or newer is needed)
+ok    sops        sops 3.13.3 (3.13.0 or newer is needed)
 ok    settings    filter, diff and merge driver as install.sh writes them (format: json)
 FAIL  copy        installed=4.0.1 checkout=4.1.0: git does not run the scripts of this checkout
                   lib.sh differs from the checkout
@@ -427,16 +431,28 @@ FAIL  copy        installed=4.0.1 checkout=4.1.0: git does not run the scripts o
                   Run install.sh from this checkout, if you trust it: until then git runs the installed copy.
 ok    hooks       post-checkout post-merge post-rewrite post-applypatch post-commit run the installed harden-permissions.sh
 ok    attributes  no line in info/attributes, core.attributesFile or the system file changes the filter
-result: fail copy
+FAIL  services    no list of key services is set (sops-git-filters.allow)
+                  Until there is one, sops is started for no file that names a key service (age and PGP
+                  keys need none). Run install.sh: it writes the list from the secrets of the default
+                  branch (README, "Allowed key services").
+result: fail copy services
 ```
 
-- **sops**: on PATH, and 3.12.1 or newer.
+That is a clone after an update of the tool, before `install.sh` ran again: the installed copy is the older one, and one from before v5.0.0 left no list. Afterwards the last check reads, for a repository with one KMS key:
+
+```
+ok    services    sops may contact only the key services these values allow (sops-git-filters.allow)
+                  kms arn:aws:kms:eu-central-1:123456789012:key/0f1e2d3c-…  (file:.git/config)
+```
+
+- **sops**: on PATH, and 3.13.0 or newer.
 - **settings**: the values git uses, from whatever config file, are the ones `install.sh` writes: `filter.sops.required`, `filter.sops.clean`, `filter.sops.smudge` (with the storage format of `.sops-filter.conf`), `diff.sops.textconv` and `merge.sops.driver`; and no `filter.sops.process` is set. A value that differs is named with the place git took it from; one from another file than `.git/config` (`git -c`, a worktree's config, an include) is yours to remove.
 - **copy**: the scripts in `.git/sops-git-filters/` are those of the checkout `check.sh` sits in, byte for byte, and no other user can change them (no write bit for the group or others; not on Windows, which keeps no modes). A checkout of the same version with other content (`main`, an edited vendored copy) does not count as installed; the line the installed copy prints compares versions only. When the checkout is older than the installed copy (a branch from before an update), it says so: `install.sh` there would install the older scripts. When the scripts are the same but `INSTALLED` records another checkout (a second clone of the tool), that is a warning: the installed copy watches that one for updates.
 - **hooks**: the five permission hooks run the installed `harden-permissions.sh`: each is the hook `install.sh` writes, byte for byte, or holds the line `install.sh` prints for the hooks of other tools. A hook that is missing, not executable or an older one of this tool fails. What `install.sh` leaves alone is a warning: a hook of another tool (or a symlink) without that line, and a hooks directory that other repositories use too, where `install.sh` writes nothing and removes the hooks it wrote (see [File modes](#file-modes)). With `SOPS_FILTER_INSTALL_HOOKS=0` the hooks are not checked.
 - **attributes**: no line in `$GIT_DIR/info/attributes`, `core.attributesFile` or the system attributes file can change the filter attribute of a path: the lines the guard blocks on (see [The pre-commit guard](#the-pre-commit-guard)). `attr.tree` or `GIT_ATTR_SOURCE` is a warning: `git add` then takes the attributes from a tree. An edit of a `.gitattributes` that is not staged is not looked at; `git add` obeys it, and the guard blocks the plaintext it lets through.
+- **services**: the list of key services `sops` may contact in this clone is set (see [Allowed key services](#allowed-key-services)). It prints every value git reads for `sops-git-filters.allow`, with the place it comes from: `.git/config`, your own `~/.gitconfig`, the command line. No value at all fails: `install.sh` writes the list on its first run, and until then `sops` is started for no file that names a key service. A list that holds `any` is a warning: the list is off.
 
-It leaves decryption to `preflight.sh`, the blobs in the index to `encryption-guard.sh` and file modes to `harden-permissions.sh`.
+It leaves decryption to `preflight.sh`, which also names a tracked secret whose key service is not on the list, the blobs in the index to `encryption-guard.sh` and file modes to `harden-permissions.sh`.
 
 Each line starts with `ok`, `warn`, `FAIL` or `error` (the check could not finish) and the name of the check; the lines under it say what to do. The last line is for a program: `result: ok`, `result: warn <check>...`, `result: fail <check>...` or `result: error <check>...`. Exit status 0: set up right (warnings allowed). 1: at least one check failed. 2: no check failed, but the check could not run or finish (not a repository, an unknown argument, `lib.sh` missing, an attributes file or the `.gitattributes` of the index that cannot be read, an unexpected error).
 
@@ -565,7 +581,7 @@ git commit
 
 `rekey.sh` copies each SOPS-managed blob from the index into a private directory under `.git/` (ciphertext only), runs `sops updatekeys` on it against your `.sops.yaml`, and stages the result with `git update-index`. If it is killed, that directory is removed as a merge's is (see [Merging secrets](#merging-secrets)). For each file it prints the keys added and removed, for example `re-keyed  .env` and below it `added:   age1…`. The working tree is not touched. It needs decryption access, and it accepts paths to limit the run. `--dry-run` does the same and stages nothing.
 
-**`--check` needs no key.** It runs `sops updatekeys` without `--yes` and with no input: `sops` compares the keys each blob names with those of the creation rule that matches its path, prints the difference and stops at its question, before it asks for the data key. Nothing is staged, and no key service is contacted. `rekey.sh --check` exits 0 when every file names exactly the keys of `.sops.yaml`, and 1 when a file names other keys or cannot be checked; it names the files and the keys. The guard cannot see this: it checks that a blob is encrypted, not for whom. A blob made by hand can name one key more than `.sops.yaml`, and everyone still decrypts it as before. A file nobody edited keeps a recipient that left `.sops.yaml` until someone re-keys it. Run the check in CI next to the guard; it needs `sops` on the runner, and no key:
+**`--check` needs no key.** It runs `sops updatekeys` without `--yes` and with no input: `sops` compares the keys each blob names with those of the creation rule that matches its path, prints the difference and stops at its question, before it asks for the data key. Nothing is staged, and no key service is contacted, so `--check` does not ask the list of [allowed key services](#allowed-key-services) either: it works in a CI job, which has none. `rekey.sh --check` exits 0 when every file names exactly the keys of `.sops.yaml`, and 1 when a file names other keys or cannot be checked; it names the files and the keys. The guard cannot see this: it checks that a blob is encrypted, not for whom. A blob made by hand can name one key more than `.sops.yaml`, and everyone still decrypts it as before. A file nobody edited keeps a recipient that left `.sops.yaml` until someone re-keys it. Run the check in CI next to the guard; it needs `sops` on the runner, and no key:
 
 ```sh
 ./utilities/sops-git-filters/rekey.sh --check
@@ -575,11 +591,13 @@ The check compares the names of the keys, as `sops` reads them from the metadata
 
 **Review every change to `.sops.yaml`.** It decides who can read every secret edited after it, whether or not anyone runs `rekey.sh`: the next edit of a file re-encrypts it for the keys `.sops.yaml` names then. A one-line change that adds a recipient is easy to wave through. The clean filter prints a line when a re-encryption changes the keys of a file, for example `sops clean filter: the keys of .env change with this version (from .sops.yaml): added: age age1…`, but by then the change is merged. Put `.sops.yaml` under CODEOWNERS or a required review.
 
+**Adding a key service** (a KMS key, a Vault) is a change every clone must allow: add it to the list of your clone before you run `rekey.sh`, and give your team the line to run before they pull. `rekey.sh` and `rekey.sh --dry-run` ask a key service for the data key, so they stop at a stored file that names one outside the list. See [Allowed key services](#allowed-key-services).
+
 **Removing a recipient is not revocation.** `sops updatekeys` keeps the data key, and history keeps the old blobs: whoever was removed could read everything up to now. Rotate the secret values. Editing a value re-encrypts that file with a fresh data key; to do that for files you did not edit, run `SOPS_FILTER_FORCE_REENCRYPT=1 git add --renormalize .`
 
 ## When sops cannot decrypt: preflight and recovery
 
-Git removes a SOPS-managed file from the working tree *before* it runs the smudge filter. If `sops` cannot decrypt at that moment (a session with the key service that expired, a key that is not on this machine), the command stops right there. That is on purpose: the filter fails closed and never writes ciphertext or an empty file where a secret belongs. But the command is left half-done.
+Git removes a SOPS-managed file from the working tree *before* it runs the smudge filter. If `sops` cannot decrypt at that moment (a session with the key service that expired, a key that is not on this machine), or the file names a key service that the clone does not allow ([Allowed key services](#allowed-key-services)), the command stops right there. That is on purpose: the filter fails closed and never writes ciphertext or an empty file where a secret belongs. But the command is left half-done.
 
 **Ask first.** `preflight.sh` decrypts stored blobs to `/dev/null`, one for every set of keys that your tracked secrets name (with one `.sops.yaml` rule for all files that is a single decryption; a set is the whole access rule: key groups, the keys in each, the threshold), and names what to check when that fails:
 
@@ -587,7 +605,7 @@ Git removes a SOPS-managed file from the working tree *before* it runs the smudg
 ./utilities/sops-git-filters/preflight.sh && git pull
 ```
 
-Exit status 0: decryption works. 1: it does not, so do not pull, check out, merge or rebase now. 2: the check could not run or is incomplete (not a repository, `sops` missing, the index or a stored blob unreadable). It writes nothing and prints no plaintext; `--quiet` prints nothing when decryption works, except the warning (on stderr) that some SOPS-managed files are not encrypted SOPS documents and were not checked. It checks the versions in the index, those of the current checkout, and no other commit: not the commits a `git pull` would fetch, and not a local branch, tag or stash you switch to, merge or rebase onto. A file there may be encrypted for other keys (a `.sops.yaml` rule that changed in between, a file under a rule only the deploy key opens), and git then stops half-way all the same. A script or an assistant that runs git for you should call it before any command that changes the working tree.
+Exit status 0: decryption works. 1: it does not, or a file names a key service the clone does not allow (`sops` is not started for that file), so do not pull, check out, merge or rebase now. 2: the check could not run or is incomplete (not a repository, `sops` missing, the index or a stored blob unreadable). It writes nothing and prints no plaintext; `--quiet` prints nothing when decryption works, except the warning (on stderr) that some SOPS-managed files are not encrypted SOPS documents and were not checked. It checks the versions in the index, those of the current checkout, and no other commit: not the commits a `git pull` would fetch, and not a local branch, tag or stash you switch to, merge or rebase onto. A file there may be encrypted for other keys (a `.sops.yaml` rule that changed in between, a file under a rule only the deploy key opens), and git then stops half-way all the same. A script or an assistant that runs git for you should call it before any command that changes the working tree.
 
 **What a stopped command leaves behind** (measured with git 2.54):
 
@@ -600,7 +618,7 @@ Exit status 0: decryption works. 1: it does not, so do not pull, check out, merg
 
 **The way back:**
 
-1. Make the keys or the session available again and check with `./utilities/sops-git-filters/preflight.sh`.
+1. Make the keys or the session available again, or allow the key service with the `git config` line the message printed (if it is one of yours), and check with `./utilities/sops-git-filters/preflight.sh`.
 2. A rebase: `git rebase --abort` puts the branch and the files back. Then start it again.
 3. Anything else: put the working tree back to what `HEAD` says, then repeat the command.
 
@@ -612,14 +630,95 @@ Exit status 0: decryption works. 1: it does not, so do not pull, check out, merg
 
    Not sure which files those are? Repeat the command: git stops again before it changes anything and names the files in its way ("Your local changes to the following files would be overwritten", "The following untracked working tree files would be overwritten"). Your own uncommitted edits to other files stay as they are through all of this.
 
+## Allowed key services
+
+A SOPS document says in clear which key holds its data key: an age recipient, a KMS key, a Vault address. `sops` asks the service it finds there, with your credentials. Git runs the smudge filter on every blob it writes or shows, and a blob of a branch you only fetched is enough: `git diff main origin/their-branch`, `git log -p`, `git show`, a checkout, a merge. So a file in someone else's branch could make `sops` send your Vault token to their server (the one in `VAULT_TOKEN`, or the one `vault login` wrote to `~/.vault-token`), or call AWS for a key in their account: the owner of a key can see who used it, and from which address.
+
+Since v5.0.0 every clone has a list of the key services `sops` may contact. Each script reads the key services a stored file names **before** it starts `sops`, and stops when one of them is not on the list. `sops` is not started, so nothing is sent. `age` and PGP keys are used on your machine and always pass.
+
+```
+sops smudge filter: ci.env names a key service that this clone does not allow:
+      hc_vault https://vault.mallory.example
+  sops was not started: nothing was sent to a key service.
+  If that is a key service of this repository, allow it in this clone and repeat the command:
+      git config --local --add sops-git-filters.allow 'hc_vault https://vault.mallory.example'
+  If you did not expect it, do not: the file may come from someone who wants your
+  credentials sent there. README, "Allowed key services".
+```
+
+**The list** is the git setting `sops-git-filters.allow`, with one value per key service. `install.sh` writes it into `.git/config` of the clone. It is never read from a tracked file: a branch could add its own server there. A value in your own `~/.gitconfig` counts too, for every clone; with a list there, `install.sh` writes none into a clone, and you keep the list yourself.
+
+| Value | What it allows |
+| --- | --- |
+| `kms <ARN>` | that AWS KMS key, used with your own credentials |
+| `kms <ARN> <role ARN>` | that key through that role: `sops` first asks AWS to assume the role the file names |
+| `gcp_kms <resource id>` | that GCP KMS key |
+| `hckms <key id>` | that Huawei Cloud KMS key (`region:uuid`) |
+| `hc_vault <address>` | every key of the HashiCorp Vault (or OpenBao) at that address |
+| `azure_kv <vault URL>` | every key of that Azure Key Vault |
+| `none` | nothing. It says that the list is set: the value of a repository with age or PGP keys only |
+| `any` | every key service: `sops` is started on any blob, as before v5.0.0 |
+
+How a value is compared with what a file holds:
+
+- **Character for character.** Nothing is normalised: `https://vault.example.com` and `https://vault.example.com:443` are two addresses, and so are `https://…` and `HTTPS://…`. Copy the line the message prints.
+- **An ARN, a role, a resource id or a key id may end in `*`**, which stands for any rest. `kms arn:aws:kms:eu-central-1:123456789012:*` allows every key and alias of that account in that region, and `gcp_kms projects/my-project/*` every key of that project. Anywhere else `*` is an ordinary character.
+- **An address is always compared whole**, with no `*`: what starts like `https://vault.example.com` can be `https://vault.example.com.mallory.example`.
+- **A KMS entry with a role needs a value that names the role**, and such a value allows no entry without a role. The role comes from the file too, and assuming it is a call that the owner of the role sees.
+- **What cannot be compared is refused.** A name with a character outside `A-Z a-z 0-9 . _ : / @ + = , [ ] -` (`sops` may read an escape in it as another character than the check does). A KMS ARN or role that is not in the form AWS gives them, `arn:aws:kms:<region>:<account>:key/<id>` (or `alias/<name>`) and `arn:aws:iam::<account>:role/<name>`: `sops` finds the region of a looser name in another place than its fields say. A file with a control character, which `sops` never writes. And in the json format a blob that is not a complete SOPS document (its keys cannot be read; the message says what the check found). Only `any` lets such a file reach `sops`.
+
+The `aws_profile` and the encryption `context` of a KMS entry are not on the list: the profile picks one of your own profiles, and the call still goes to AWS for a key you allowed.
+
+**`install.sh` writes the list once**, on its first run in a clone, which is also the first run after an update from v4: the key services that the secrets of the default branch name, each by its full name, or `none`. It prints them, and the commit it read:
+
+```
+Key services: this clone allows these from now on (sops-git-filters.allow in .git/config).
+  Read from the default branch (origin/main, commit 1a2b3c4d5e6f).
+  Check that each of them is yours:
+    kms arn:aws:kms:eu-central-1:123456789012:key/0f1e2d3c-…
+  sops is not started on a file that names another key service. README, "Allowed key services".
+```
+
+The default branch is the commit that `refs/remotes/origin/HEAD` points to: the branch the remote `origin` serves by default, as of your last clone or fetch (`git clone` sets that ref; `git remote set-head origin -a` sets it again). It is what your project has merged, whatever you have checked out. The files of the branch you are on do not get to write the list: they are what the list is there to judge, and you may run `install.sh` right after you checked out someone's branch. Nor does the index, which holds the other side while a merge is in progress. The secrets of that commit are the files its own `.gitattributes` marks `filter=sops`. A clone without that ref (no remote named `origin`, a repository made with `git init`, the checkout of a CI job) has nothing better than the commit that is checked out, and `install.sh` says that it read that one. When it cannot read a secret of that commit (a partial clone without a connection), it stops before it writes anything: a key service left out of the first list would stay left out.
+
+So a repository that works on its default branch works after the update, and is protected from then on. A file of the branch you are on that names another key service is refused like any other: the run lists it, with the line that would allow it, and exits 3. Later runs keep the list and add nothing: they would otherwise allow what a branch you checked out names. They list the tracked files that name anything else, with the lines that would allow it, and exit 3.
+
+```sh
+# what this clone allows
+git config --local --get-all sops-git-filters.allow
+# one more key, or every key of an account in a region
+git config --local --add sops-git-filters.allow 'kms arn:aws:kms:eu-central-1:123456789012:*'
+# start over: the list is read from the default branch again
+git config --local --unset-all sops-git-filters.allow && ./utilities/sops-git-filters/install.sh
+```
+
+Read what the first run prints. In a clone without `refs/remotes/origin/HEAD` it trusts the commit that is checked out: the checkout of a CI job is such a clone, and on a pull request what is checked out is the pull request. Give such a job no credentials for a key service, or set the list in the job before `install.sh` runs (`git config --local sops-git-filters.allow none`, or the values you use).
+
+**Older versions of a secret can name a key service that the newest does not**: a KMS key you retired, a Vault you moved away from. The first list holds what the default branch names now, so `git log -p`, a diff against an old commit, a checkout of an old tag or `git bisect` stops at such a version until you allow that key service too. The message prints the line. `git diff --no-textconv` and `git log` without `-p` need no `sops`.
+
+**When your team adds a key service** (a KMS key next to the age keys, another Vault), every clone has to allow it, by hand. Until it does, git stops at the first file that names it, as it does when `sops` cannot decrypt: [When sops cannot decrypt](#when-sops-cannot-decrypt-preflight-and-recovery) says what that leaves behind and how to get back. So:
+
+1. Whoever adds it allows it in their own clone first, then changes `.sops.yaml` and runs `rekey.sh`. Without the first step `git add` and `rekey.sh` refuse what `sops` returns and print the line to run.
+2. Put that line into the pull request. Everyone runs it before they pull: `git config --local --add sops-git-filters.allow '…'`. A server or a CI runner that keeps its clone between runs needs it too; a job that clones afresh and runs `install.sh` does not.
+3. Pulled first? Run the line the message printed, then follow "The way back" of that section.
+
+**The way out.** `git config --local --add sops-git-filters.allow any` (with `--global` in place of `--local`: for all your clones) switches the check off: `sops` is started on every blob, as in v4. To switch it on again: `git config --local --unset sops-git-filters.allow '^any$'`. For one command: `git -c sops-git-filters.allow=any <command>`.
+
+**What the list cannot check beforehand.** It covers what a stored file names. The keys `sops` encrypts *for* come from `.sops.yaml` in your working tree, and the scripts cannot read that file the way `sops` does. After you checked out a branch, an edit of a secret there (`git add`, and a `git status` or `git diff` that looks at the file) is encrypted for the keys that branch's `.sops.yaml` names, and `sops` contacts them. Two things limit that:
+
+- `sops` keeps to the Vault addresses of the list by itself: the scripts hand them over in `SOPS_HC_VAULT_ALLOWLIST` (`none` when the list has no Vault), so a Vault that only `.sops.yaml` names gets no token. That is why 3.13.0 is the oldest `sops` this tool accepts: 3.12 does not know the variable. (`sops` also takes a path below an address of the list, `https://vault.example.com/team-a` for `https://vault.example.com`: the same server.)
+- What `sops` returns is compared with the list before git gets it. A result that names a key service outside the list is not staged, and the message prints the line that would allow it. By then `sops` has asked that service to encrypt: a cloud KMS (AWS, GCP, Azure, Huawei Cloud) has seen a call from you.
+
+So read the `.sops.yaml` of a branch before you edit a secret on it, and keep that file under a required review.
+
 ## Downgrading and removing
 
-**Going back to an older version.** Do what an update does, with the older tag: check it out in the submodule (or copy its scripts) and run its `install.sh` in every clone. It replaces the copy under the git directory and the settings, and the hooks have had the same text since v3.0.0. The secrets in git need nothing: going back from v4.0.1 to v4.0.0, v3.2.0 and v3.0.0 was tried, and each read and wrote them. Read the release notes in between first: an older version lacks the fixes of the newer ones (see their "Security" sections), and it may need another `sops`. Before v3.0.0, git ran the scripts of the working tree (see [Security model](#security-model)).
+**Going back to an older version.** Do what an update does, with the older tag: check it out in the submodule (or copy its scripts) and run its `install.sh` in every clone. It replaces the copy under the git directory and the settings, and the hooks have had the same text since v3.0.0. The secrets in git need nothing: going back from v4.0.1 to v4.0.0, v3.2.0 and v3.0.0 was tried, and each read and wrote them. Read the release notes in between first: an older version lacks the fixes of the newer ones (see their "Security" sections), and it may need another `sops`. A release before v5.0.0 does not know the list of [allowed key services](#allowed-key-services): the setting stays in `.git/config`, unused, and `sops` is started on any blob again (going back from v5.0.0 to v4.1.0 was tried). Before v3.0.0, git ran the scripts of the working tree (see [Security model](#security-model)).
 
 **Removing it from a clone.** `install.sh` changes the clone and nothing else:
 
 - the copy that git runs: the directory `sops-git-filters` in the common git directory (`.git/` in a plain clone; `git rev-parse --git-common-dir` names it), with `lib.sh`, `clean-filter.sh`, `smudge-filter.sh`, `merge-driver.sh`, `harden-permissions.sh`, `INSTALLED` and the clean filter's `cache/`;
-- `.git/config`: the sections `filter.sops`, `diff.sops` and `merge.sops`, and `core.trustctime=false` if you had not set `core.trustctime` yourself (it printed "Set core.trustctime=false" then);
+- `.git/config`: the sections `filter.sops`, `diff.sops` and `merge.sops`, the list `sops-git-filters.allow` if it wrote one (it printed "Key services: this clone allows …" then), and `core.trustctime=false` if you had not set `core.trustctime` yourself (it printed "Set core.trustctime=false" then);
 - five hooks, `post-checkout`, `post-merge`, `post-rewrite`, `post-applypatch` and `post-commit`, in `.git/hooks` or in the directory that `core.hooksPath` names when it is the repository's own. Each holds the line `# managed by sops-git-filters (secret file permissions)`.
 
 Undo them from the top directory of the clone:
@@ -628,11 +727,12 @@ Undo them from the top directory of the clone:
 git config --local --remove-section filter.sops
 git config --local --remove-section diff.sops
 git config --local --remove-section merge.sops
+git config --local --unset-all sops-git-filters.allow   # the list of key services, since v5.0.0
 git config --local --unset core.trustctime        # only if install.sh set it
 (cd "$(git rev-parse --git-path hooks)" && grep -l -x -F '# managed by sops-git-filters (secret file permissions)' post-checkout post-merge post-rewrite post-applypatch post-commit)
 ```
 
-Delete the hooks that the last line lists (one you added lines to by hand: take out what `install.sh` wrote), and the directory `sops-git-filters` in the common git directory. A merge or a re-key that was killed can have left a `sops-merge.*` or `sops-rekey.*` directory, with decrypted content, in the git directory of the worktree it ran in (`git rev-parse --absolute-git-dir` in that worktree; `.git/` in a plain clone, `.git/worktrees/<name>/` for a linked worktree): delete those too. Then `git config --local --get-regexp '^(filter|diff|merge)\.sops\.'` prints nothing. What you set up yourself is still there: the guard as a pre-commit hook (`.git/hooks/pre-commit` or `.pre-commit-config.yaml`), the lines in `.gitattributes`, `.sops.yaml`, `.sops-filter.conf` and the submodule.
+Delete the hooks that the last line lists (one you added lines to by hand: take out what `install.sh` wrote), and the directory `sops-git-filters` in the common git directory. A merge or a re-key that was killed can have left a `sops-merge.*` or `sops-rekey.*` directory, with decrypted content, in the git directory of the worktree it ran in (`git rev-parse --absolute-git-dir` in that worktree; `.git/` in a plain clone, `.git/worktrees/<name>/` for a linked worktree): delete those too. Then `git config --local --get-regexp '^(filter|diff|merge)\.sops\.|^sops-git-filters\.'` prints nothing. What you set up yourself is still there: the guard as a pre-commit hook (`.git/hooks/pre-commit` or `.pre-commit-config.yaml`), the lines in `.gitattributes`, `.sops.yaml`, `.sops-filter.conf` and the submodule.
 
 Keep the filters in a clone of a repository that still marks files `filter=sops`. Without them git stores what the working tree holds: an edited secret goes into the index in clear, and only the guard stops the commit.
 
@@ -651,6 +751,7 @@ What you get:
 - **`.sops.yaml` alone decides the recipients.** `sops` lets `SOPS_AGE_RECIPIENTS`, `SOPS_KMS_ARN`, `SOPS_GCP_KMS_IDS`, `SOPS_AZURE_KEYVAULT_URLS`, `SOPS_VAULT_URIS`, `SOPS_PGP_FP` and `SOPS_HUAWEICLOUD_KMS_IDS` replace the keys of a creation rule, and `SOPS_CONFIG` replaces `.sops.yaml` itself. The clean filter drops them (with a one-line note) and names the `.sops.yaml` at the top of the working tree with `--config`, so a variable left over in your shell cannot encrypt a secret for the wrong keys, and a `.sops.yaml` in a subdirectory decides nothing.
 - **No blind re-encryption.** If the stored version of a secret cannot be decrypted, the clean filter stops with the `sops` error. A comparison that worked is remembered for 10 minutes: in that time a run asked the same question does not decrypt again, so keys that became unavailable (an expired session, a revoked grant) are noticed at the first run after that, or at once with `SOPS_FILTER_CACHE=0`. What is remembered holds no plaintext: see [What the clean filter remembers](#what-the-clean-filter-remembers). Input that already is ciphertext is stored unchanged only when it is the version git holds. Any other SOPS document must decrypt with your keys first: one encrypted for another project's keys, or a forged one, is refused instead of being committed for teammates to find at their next checkout.
 - **The output is checked, twice.** The clean filter refuses what `sops` returns unless it is a completely encrypted SOPS document. The guard then re-checks every tracked SOPS-managed blob at commit time, with no dependency on the filter machinery.
+- **`sops` asks only the key services you allowed.** A stored file names the key service that holds its data key, and git decrypts every blob it shows: one of a branch you only fetched is enough. Each script reads those names first and starts `sops` only when the list of the clone allows every one of them; `install.sh` writes that list on its first run, from the secrets of the default branch. Before v5.0.0 a file in someone else's branch could make `sops` send your Vault token to an address of their choice, or call AWS for a key in their account. See [Allowed key services](#allowed-key-services).
 - **Git runs a copy that no checkout can change.** `install.sh` copies the scripts git needs into `sops-git-filters/` inside the git directory (the common one, shared by all worktrees), and git config and the hooks name that copy with a path that is resolved when the command runs. Before v3.0.0 they named the scripts in the working tree: with a vendored copy of the tool, checking out a branch ran that branch's `harden-permissions.sh` through the post-checkout hook, and the next `git status` ran its `clean-filter.sh` with your plaintext on stdin. What still runs from the working tree is what you start yourself: `install.sh`, `rekey.sh`, `preflight.sh`, `check.sh`, and `encryption-guard.sh` through your pre-commit configuration. So run `install.sh` only from a checkout you trust (your main branch, a release tag): it is the step that decides which code git runs from then on.
 - **No plaintext in the remote, the object store or the stash.** They hold ciphertext only. Plaintext still appears in a few places outside the object store: the temporary files git writes for `textconv` (`$TMPDIR/git-blob-XXXXXX/`, mode 0600 in a 0700 directory; one stays behind after `kill -9`), `.git/COMMIT_EDITMSG` after `git commit -v` (it holds the plaintext diff), the output of `git diff`, `git show` and `git log -p`, and `git archive`, which emits plaintext. To keep secrets out of archives, add `export-ignore` to the managed paths in `.gitattributes`, for example `.env filter=sops diff=sops merge=sops export-ignore`. Multi-recipient keys and break-glass access come from SOPS key groups.
 - **Mode 0600 on decrypted files.** Git only round-trips the executable bit, so every smudge (clone, `checkout`, `pull`, the re-smudge pass in `install.sh`) writes the decrypted secret with your *umask*, which is `0644` on a default workstation: a world-readable deploy key, API key, kubeconfig or cluster-secrets bundle (and OpenSSH refuses a `0644` private key). `harden-permissions.sh` chmods every `filter=sops` file to `0600` (a file tracked as executable, mode `100755`, gets `0700`, so git sees no mode change); `install.sh` runs it and installs five hooks that run it again (the installed copy of it): `post-checkout`, `post-merge`, `post-rewrite`, `post-applypatch` and `post-commit`, which covers checkout, switch, pull, merge, rebase, `commit --amend`, `git am`, commit, cherry-pick and revert (what is not covered is under [Limitations](#limitations)). The hooks go into the repository's own hooks directory, nowhere else: when `core.hooksPath` names a directory that other repositories use too (a machine-wide `~/.githooks`, say), `install.sh` writes nothing there, and it prints one line to add to your own hooks instead. A `core.hooksPath` inside the working tree (`.githooks`, say) is the repository's own, so the five hooks land in the working tree: `git status` lists them as untracked and `git add -A` commits them. That is harmless, as the hook text is the same in every repository and runs only the installed copy, where there is one; commit them or add them to `.gitignore`, as you prefer. That line runs the installed copy of the repository the hook runs in, and does nothing where `install.sh` never ran. Hooks that `install.sh` wrote into such a directory up to v2.0.0 are removed on the next run. Override the mode with `SOPS_FILE_MODE` in `.sops-filter.conf` (owner and group bits only, such as `640`, which gives `740` to an executable file; a setuid, setgid or sticky digit or any bit for others is refused: the files then get `0600` and the script exits with an error), or skip the hook install with `SOPS_FILTER_INSTALL_HOOKS=0`. Because a chmod changes a file's inode change time, `install.sh` also sets `core.trustctime=false` in the repository: git would otherwise take a freshly chmod-ed secret for locally modified. A value you set yourself (`git config core.trustctime true`) is left alone.
@@ -659,7 +760,7 @@ What you must still do:
 
 - **Protect working trees.** Checked-out secrets are plaintext on disk; that is what the tool is for. `0600` keeps other local accounts out; full-disk encryption and access control against everything else are on you.
 - **Re-run the tightening where hooks don't reach.** The hooks live in `.git/hooks`, which is not cloned, so a clone that never runs `install.sh` gets neither the filters nor the permissions. Anything that materialises secrets outside git (`sops decrypt > file`, a deploy script, an editor's temp copy) sets its own mode: run `harden-permissions.sh` afterwards or set the mode yourself. Do the same after `git stash`, `git stash pop` and `git reset --hard`: git runs no hook for them.
-- **Mind whose branches you check out, or look at, while you can reach a key service.** The smudge filter decrypts whatever git hands it, and a SOPS document says in its own metadata which key to ask for: an age recipient, a KMS key, a Vault address. `sops` follows that. A blob in a branch from someone else can name a key service you never use, and `sops` contacts it with your credentials. Git hands a blob to the filter not only for a checkout: `git diff`, `git show` and `git log -p` of a fetched branch decrypt its secrets to show them, and a merge decrypts them for the merge driver. With HashiCorp Vault this was tested (`sops` 3.13.3, a fake Vault that logged the requests): `sops decrypt` sent the token of `VAULT_TOKEN` in the `X-Vault-Token` header to the address in the blob. With `VAULT_TOKEN` unset it sent the token of `~/.vault-token`, the file that `vault login` writes, so this reaches anyone who ever ran `vault login`, also in a repository whose secrets use age keys only. With neither, `sops` still connected, without a token: the address learns that the blob was opened, and from where. With AWS it would be a signed `Decrypt` call for a foreign key ARN (not tested). This tool cannot stop it, because git hands the blob to the filter as part of the command. The clean filter does the same outside a checkout: a SOPS document in a managed path that is not the blob git holds (a copy from somewhere else, or one written into the working tree by a script) is decrypted to check it at the next `git status` or `git add`, so `sops` contacts the key service that document names. What you can do: read a change to a SOPS-managed file as ciphertext first (`git diff --no-textconv`, or the pull request page: the `sops` metadata with the key names is in clear). Look at a branch you do not trust in a clone where `install.sh` never ran: there git runs no filter, and the secrets stay ciphertext. If you must use a clone with the filters, unset `VAULT_TOKEN` and move `~/.vault-token` aside first.
+- **Read the `.sops.yaml` of a branch before you edit a secret on it.** The list of allowed key services covers what stored files name. What `sops` encrypts for comes from the `.sops.yaml` of your working tree: after a checkout of someone else's branch, the next `git add` of a secret you edited there (or a `git status` or `git diff` that looks at it) makes `sops` contact the key services that file names. `sops` gives a Vault outside the list no token, and the clean filter refuses the result, but a cloud KMS has seen the call by then. See [Allowed key services](#allowed-key-services).
 - **Review changes to `.sops.yaml`.** It decides who can read every secret edited after it. Put it under CODEOWNERS or a required review, and run `rekey.sh --check` in CI: it fails while the keys a stored file names, where `sops` reads them, differ from those of `.sops.yaml`. See [Changing recipients](#changing-recipients-re-key).
 - **Client-side hooks are opt-in.** A collaborator who never runs `install.sh`/`pre-commit install` has no filter and no guard; if they create a *new* secret file it lands in plaintext. Mitigate with a CI check: run `encryption-guard.sh` on a checkout of the repository, with the action of this repository or from a checkout of a release tag (see [The guard in CI](#the-guard-in-ci)). It needs no keys. It catches a new file only when `.gitattributes` marks its name, which the wildcards are for. A search for `ENC[AES256_GCM` is not enough: a dotenv file with one encrypted value next to plaintext ones passes it, and so does a SOPS envelope that carries plaintext (its MAC is always `ENC[...]`).
 - **Scan for copies under other names.** The filters and the guard act only on the paths that `.gitattributes` marks. A copy of a secret under another name (`.env-2026-11-24`, `env.production.txt`, see [step 3 of the walkthrough](#setup-walkthrough)) is committed in clear without a word. A scanner that reads content catches many such copies: [gitleaks](https://github.com/gitleaks/gitleaks) in CI, or the secret scanning and push protection of your git host (GitHub has both). It knows the formats of common tokens and keys, not an arbitrary password, so it backs up the patterns and does not replace them. Run it where the managed files are ciphertext, in CI or on the host: in a clone with the filters, `git diff` and `git log -p` show them in clear, and a scanner that reads that output reports every one.
@@ -676,6 +777,7 @@ What you must still do:
 - **Trailing-newline normalization.** Content round-trips exactly, except in rare cases such as a file whose last line has no terminating newline *and* SOPS dotenv format (which appends one).
 - **Merges need the driver.** Without `merge=sops` (or at least `merge=binary`) on a path, two branches that both changed that secret cannot be merged; see [Merging secrets](#merging-secrets).
 - **Files nobody edits keep their recipients until `rekey.sh`.** Touching and re-adding a file does not re-encrypt it; editing it does, for the keys `.sops.yaml` names then. `rekey.sh --check` lists such files. See [Changing recipients](#changing-recipients-re-key).
+- **A key service that is new to a clone stops git there until the clone allows it.** When a file names a KMS key or a Vault that is not on the list of the clone, checkout, pull, diff and merge stop at that file, and someone has to run the printed `git config` line in each clone. That is the price of not sending credentials to a service a file chose. See [Allowed key services](#allowed-key-services).
 - **One filter name.** Everything is registered under the `sops` filter/diff driver; per-path different formats aren't supported (one `SOPS_STORE_FORMAT` per repo).
 - **`git add -p` stages a managed file whole.** Git shows the ciphertext, not your plaintext edit, and cannot stage part of the file. Stage the whole file with `git add`.
 - **Mode 0600 does not come back after every command.** Git runs no hook after `git stash`, `git stash pop`, `git reset --hard` and `git sparse-checkout add`. A secret that one of them writes again has your umask mode (usually `0644`) until the next commit, checkout or merge, or until you run `harden-permissions.sh`. A new secret has the umask mode until its first commit.
@@ -697,6 +799,12 @@ Another tool registered a long-running filter under the same driver name (`sops`
 
 **Fresh clone: `.env` is full of `ENC[...]` gibberish**
 Filters aren't configured yet on this clone. Run `install.sh`: it configures `.git/config` and decrypts pre-setup checkouts in place. Still ciphertext afterwards? `install.sh` then ended with `STILL ENCRYPTED IN THE WORKING TREE` and the `sops` error above it: your key or cloud session isn't available. Fix that and re-run.
+
+**A git command stops with "… names a key service that this clone does not allow"**
+The file names a KMS key, a Vault or another key service that is not on the list of this clone, and `sops` was not started for it. A teammate added a key service to `.sops.yaml`? Then run the `git config --local --add sops-git-filters.allow '…'` line the message printed and repeat the command (after a checkout or pull that stopped half-way: [the way back](#when-sops-cannot-decrypt-preflight-and-recovery)). You did not expect that key service, or the file comes from a branch of someone you do not know? Then do not: that is what the list is for. See [Allowed key services](#allowed-key-services).
+
+**`git add` or `rekey.sh` fails with ".sops.yaml gives … a key service that this clone does not allow"**
+`sops` encrypted for a key service that the `.sops.yaml` of your working tree names and the list of this clone does not. If you added it: run the printed line and repeat. If you did not: someone changed `.sops.yaml`, and `sops` has already contacted that service ([Allowed key services](#allowed-key-services), "What the list cannot check beforehand").
 
 **`git status`, `git add` or `git commit` fails with "cannot decrypt the version of … that git holds"**
 To know whether a secret changed, the clean filter decrypts the stored version. That failed, and the `sops` message above the error says why: usually a session with the key service that expired (AWS: `aws sso login`; GCP: `gcloud auth application-default login`; Azure: `az login`; Vault: `vault login`) or a key `sops` cannot find (age: `SOPS_AGE_KEY_FILE`, on macOS see [step 1 of the walkthrough](#setup-walkthrough); PGP: the secret key in your gpg keyring). The lines under the error name what to check for the kinds of key this file uses. Git runs the filter for every SOPS-managed file whose timestamp changed, so one touched secret is enough to stop these commands until decryption works again. The filter does not re-encrypt blindly: that would show unchanged secrets as modified and commit them again. `SOPS_FILTER_FORCE_REENCRYPT=1 git add <file>` re-encrypts on purpose; commit without the variable (see [How it works](#how-it-works)).
@@ -773,7 +881,7 @@ The working copy of these secrets still holds the ciphertext git holds, but it i
 The file has a line the dotenv format would store in clear or not at all; the message names the line number. See [what the dotenv format refuses](#storage-formats-json-vs-dotenv).
 
 **`install.sh` stops with "sops X.Y.Z is too old"**
-Install `sops` 3.12.1 or newer. Older versions cannot decrypt with a post-quantum age key, and those up to 3.10.2 can store a whole file unencrypted (see [Requirements](#requirements)).
+Install `sops` 3.13.0 or newer. Older versions do not keep to the Vault addresses a clone allows, those before 3.12 cannot decrypt with a post-quantum age key, and those up to 3.10.2 can store a whole file unencrypted (see [Requirements](#requirements)).
 
 **`git diff` errors with "unable to read files" on encrypted paths**
 Diffing managed files requires decryption (git routes the blobs through the smudge filter); without keys it fails loudly (list changed files with `git diff --stat` or `--no-textconv` instead). Re-run `install.sh` after key setup.

@@ -59,6 +59,14 @@
 # ║  encrypted SOPS document (lib.sh). A creation rule with          ║
 # ║  encrypted_regex and friends, or an old sops, can otherwise      ║
 # ║  leave the content in clear inside a valid-looking envelope.     ║
+# ║                                                                  ║
+# ║  Key services: a stored document is decrypted only when the      ║
+# ║  list of this clone (the git setting sops-git-filters.allow,     ║
+# ║  lib.sh) allows every key service it names; otherwise the        ║
+# ║  filter stops before sops starts. What sops encrypts gets its    ║
+# ║  keys from .sops.yaml, which cannot be checked beforehand: the   ║
+# ║  result is, and one that names a key service outside the list    ║
+# ║  is not staged.                                                  ║
 # ╚══════════════════════════════════════════════════════════════════╝
 
 set -euo pipefail
@@ -166,6 +174,13 @@ dotenv)
 esac
 OTHER_FORMAT="$(sgf_other_format "${STORE_FORMAT}")"
 
+# ── The key services this clone allows ────
+# Read once, before sops is started for anything (lib.sh, "The key
+# services a clone may contact"). A stored document is decrypted only
+# when the list allows every key service it names; what sops encrypts is
+# checked against it before git gets it.
+sgf_allow_load
+
 # ── The version git holds ────
 # The INDEX version first (`:0:path`), then HEAD. Why index over HEAD?
 # During pre-commit's stash/unstash cycle:
@@ -238,6 +253,19 @@ if sgf_is_sops_doc "${STORE_FORMAT}" "${INPUT}"; then
 		fi
 	fi
 
+	# Such a copy can come from anywhere, and it names the key service sops
+	# would ask: only one this clone allows.
+	if ! REFUSED="$(sgf_services_refused "${STORE_FORMAT}" "${INPUT}")"; then
+		{
+			echo "ERROR: ${SHOWN_NAME} is a SOPS document, but not the version git holds, and it names a key"
+			echo "       service that this clone does not allow. Refusing to decrypt it and to stage it:"
+			sgf_refusal "       " "${REFUSED}"
+			if [[ -n "${STORED_ID}" ]]; then
+				echo "       To get back the version git holds: rm ${PASTE_PATH} && git checkout -- ${PASTE_SPEC}"
+			fi
+		} >&2
+		exit 1
+	fi
 	echo "sops clean filter: ${SHOWN_NAME} is a SOPS document, but not the version git holds — decrypting it to check it" >&2
 	# sops' stderr is left alone: if this fails, its message is the reason.
 	# (pipefail: the status of the pipeline is that of sops.)
@@ -396,7 +424,7 @@ say_key_change() { # <new document>
 # stays in ENCRYPTED, for remember_encryption.
 ENCRYPTED=""
 encrypt_input() {
-	local encrypted why
+	local encrypted why refused
 	# --config: the .sops.yaml at the top of the working tree decides the
 	# recipients, never another one (SOPS_CONFIG, or one sops would look
 	# up). sops takes the flag before the subcommand only.
@@ -410,9 +438,18 @@ encrypt_input() {
 	# The result is held back until it has been checked; the trailing x
 	# keeps its final newline. No file argument: sops reads stdin then
 	# (lib.sh, SGF_MIN_SOPS_VERSION).
-	encrypted="$(printf '%s' "${INPUT}" | sops --config "${PROJECT_ROOT}/.sops.yaml" encrypt \
+	if ! encrypted="$(printf '%s' "${INPUT}" | sops --config "${PROJECT_ROOT}/.sops.yaml" encrypt \
 		"${ENCRYPT_ARGS[@]}" \
-		--filename-override "${PROJECT_ROOT}/${FILENAME}" && printf x)" || return 1
+		--filename-override "${PROJECT_ROOT}/${FILENAME}" && printf x)"; then
+		# sops got the Vault addresses of the list from sgf_allow_load and
+		# refuses any other by itself, before it connects.
+		if [[ -z "${SGF_ALLOW_ANY}" ]] && grep -q 'hc_vault' "${PROJECT_ROOT}/.sops.yaml" 2>/dev/null; then
+			echo "sops clean filter: if sops said \"Allowlist does not allow <address>\" above: .sops.yaml names a" >&2
+			echo "  Vault that this clone does not allow. To allow it (README, \"Allowed key services\"):" >&2
+			echo "    git config --local --add ${SGF_ALLOW_KEY} 'hc_vault <address>'" >&2
+		fi
+		return 1
+	fi
 	encrypted="${encrypted%x}"
 
 	# ── Never trust the output unseen ────
@@ -429,6 +466,29 @@ encrypt_input() {
 		echo "       _unencrypted are refused too." >&2
 		echo "       If a key that sops does not write was found: your sops is newer than this" >&2
 		echo "       tool knows. Update sops-git-filters." >&2
+		return 1
+	fi
+
+	# ── Never hand git a document this clone would not decrypt ────
+	# The keys come from .sops.yaml, a file of the working tree that no
+	# script here can read the way sops does: the key services it names
+	# are known only now, from the result, and sops has contacted them.
+	# (Not a Vault outside the list: sops refuses that one itself. A
+	# Vault that gets here is a path on a server of the list.)
+	# A result that names one outside the list is not staged: the next
+	# checkout of it would stop at the smudge filter, here and for every
+	# teammate, and a .sops.yaml that someone else changed must not pass
+	# unseen.
+	if ! refused="$(sgf_services_refused "${STORE_FORMAT}" "${encrypted}")"; then
+		{
+			echo "ERROR: .sops.yaml gives ${SHOWN_NAME} a key service that this clone does not allow. Refusing to stage it:"
+			sgf_refused_list "           " "${refused}"
+			echo "       sops has already asked it to encrypt: .sops.yaml cannot be checked beforehand."
+			echo "       If that is a key service of this repository, allow it in this clone and stage the file again:"
+			sgf_allow_commands "           " "${refused}"
+			echo "       If you did not expect it: the .sops.yaml of this checkout names it. Find out who put it there."
+			echo "       README, \"Allowed key services\"."
+		} >&2
 		return 1
 	fi
 	say_key_change "${encrypted}"
@@ -593,6 +653,8 @@ replay_encryption() {
 	doc="${doc%$'\n'x}"
 	[[ "${header}" == "${CACHE_ANSWER} blob "* && "${header##* }" == "${#doc}" ]] || return 1
 	is_complete_doc "${doc}" || return 1
+	# The list may have changed since: a fresh encryption says so.
+	sgf_services_refused "${STORE_FORMAT}" "${doc}" >/dev/null || return 1
 	echo "sops clean filter: $1, reusing its encryption of ${CACHE_AGE} s ago for ${SHOWN_NAME}" >&2
 	say_key_change "${doc}"
 	printf '%s' "${doc}"
@@ -684,6 +746,17 @@ KEYS_BEFORE=""
 KEYS_BEFORE_FORMAT=""
 
 # ── Decrypt the stored version to compare plaintext with plaintext ────
+# Only with the key services this clone allows: the stored version can be
+# the blob of a branch someone else wrote.
+if ! REFUSED="$(sgf_services_refused "${STORE_FORMAT}" "${EXISTING_ENCRYPTED}")"; then
+	{
+		echo "ERROR: the version of ${SHOWN_NAME} that git holds names a key service that this clone does not allow:"
+		sgf_refusal "       " "${REFUSED}"
+		echo "       Without decrypting that version this filter cannot tell whether the file changed,"
+		echo "       and it does not re-encrypt blindly."
+	} >&2
+	exit 1
+fi
 # sops' stderr is left alone: if this fails, its message is the reason.
 # (pipefail: the status of the pipeline is that of sops.)
 if ! SGF_CAPTURED=$(printf '%s' "${EXISTING_ENCRYPTED}" | sops decrypt \

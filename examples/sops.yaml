@@ -17,7 +17,9 @@ creation_rules:
     key_groups:
       - age:
           - age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
-        # Optionally add cloud KMS alongside age:
+        # Optionally add cloud KMS alongside age. Every clone must then
+        # allow that key service (README, "Allowed key services"):
+        #   git config --local --add sops-git-filters.allow 'kms arn:aws:kms:eu-central-1:111111111111:*'
         # kms:
         #   - arn: arn:aws:kms:eu-central-1:111111111111:key/xxxxxxxx-...
   - path_regex: .*
