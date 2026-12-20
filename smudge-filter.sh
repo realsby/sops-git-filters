@@ -24,6 +24,9 @@
 # ║  kinds of key THIS file names, and what state git is in now      ║
 # ║  (it removed the working copy before it called the filter).      ║
 # ║                                                                  ║
+# ║  After a decryption it also removes what a merge or a re-key     ║
+# ║  that was killed left under the git directory (lib.sh).          ║
+# ║                                                                  ║
 # ║  The storage format comes from install.sh, as the first          ║
 # ║  argument in filter.sops.smudge. It is NOT read from             ║
 # ║  .sops-filter.conf here: git checks files out in the order of    ║
@@ -64,10 +67,25 @@ FILENAME="$2"
 sgf_quote_name "${FILENAME}"
 SHOWN_NAME="${REPLY}"
 
-PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+# The top of the working tree, and the git directory of this worktree
+# (for the sweep below), from one call to git: one line each. The "x"
+# keeps the newlines at the end. A path with a newline in it makes more
+# than two lines, which cannot be split with certainty: then git is asked
+# for each path on its own.
+LOCATIONS="$(git rev-parse --show-toplevel --absolute-git-dir 2>/dev/null && printf x)" || {
 	echo "ERROR: not inside a git repository" >&2
 	exit 1
 }
+LOCATIONS="${LOCATIONS%$'\n'x}"
+GIT_DIR_ABS="${LOCATIONS#*$'\n'}"
+if [[ "${GIT_DIR_ABS}" != *$'\n'* ]]; then
+	PROJECT_ROOT="${LOCATIONS%%$'\n'*}"
+else
+	PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null && printf x)" || true
+	PROJECT_ROOT="${PROJECT_ROOT%$'\n'x}"
+	GIT_DIR_ABS="$(git rev-parse --absolute-git-dir 2>/dev/null && printf x)" || true
+	GIT_DIR_ABS="${GIT_DIR_ABS%$'\n'x}"
+fi
 
 if ! command -v sops >/dev/null 2>&1; then
 	echo "ERROR: sops not found on PATH — cannot decrypt ${SHOWN_NAME}" >&2
@@ -103,6 +121,11 @@ printf '%s' "${BLOB}" | sops decrypt "${DECRYPT_ARGS[@]}" \
 
 if [[ "${status}" -eq 0 ]]; then
 	sgf_warn_if_outdated "${SCRIPT_DIR}" "${PROJECT_ROOT}"
+	# What a merge or a re-key that was killed left under the git
+	# directory (lib.sh): a merge's holds plaintext. A checkout is the git
+	# command that comes next most often. When there is nothing, this
+	# starts no process.
+	sgf_sweep_work_dirs "${GIT_DIR_ABS}" >/dev/null 2>&1 || true
 	exit 0
 fi
 

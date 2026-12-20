@@ -403,3 +403,66 @@ test_rekey_is_fast_with_many_tracked_files() {
 	assert_eq "$(stored .env | decrypt_as_b)" "A=1" "key B decrypts .env"
 	assert_eq "$(stored deploy.secret | decrypt_as_b)" "TOKEN=abc" "key B decrypts deploy.secret"
 }
+
+# rekey.sh records its process id, as the merge driver does. Killed with
+# kill -9 it cannot remove its directory; the next checkout does, since
+# that process is gone (audit SEC-009).
+test_rekey_killed_run_is_removed_by_the_next_checkout() {
+	new_repo repo
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	write_sops_yaml "${AGE_PUB_B}"
+	# A stand-in for sops that kills rekey.sh while it re-keys, by the
+	# process id in the work directory: one up from the tree that holds
+	# the .sops.yaml it is given.
+	stub ../fakebin sops <<'STUB'
+case " $* " in
+*" updatekeys "*)
+	config=""
+	previous=""
+	for arg in "$@"; do
+		[[ "${previous}" != "--config" ]] || config="${arg}"
+		previous="${arg}"
+	done
+	read -r pid _ <"$(dirname "$(dirname "${config}")")/pid"
+	printf '%s\n' "${pid}" >"${FAKE_SOPS_SEEN}"
+	kill -9 "${pid}"
+	exit 1
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+	run env PATH="${PWD}/../fakebin:${PATH}" FAKE_SOPS_SEEN="${PWD}/../seen" "${TOOL}/rekey.sh"
+	assert_ne "${RC}" "0" "rekey.sh exit status when it is killed"
+	case "$(cat ../seen)" in
+	"" | *[!0-9]*) fail "rekey.sh recorded no process id: [$(cat ../seen)]" ;;
+	esac
+	local gitdir left
+	gitdir="$(git rev-parse --absolute-git-dir)"
+	left="$(find "${gitdir}" -maxdepth 1 -name 'sops-rekey.*')"
+	[[ -n "${left}" && -f "${left}/tree/.env" ]] || fail "test fixture: the killed run left no directory"
+
+	rm .env
+	run git checkout -- .env
+	assert_eq "${RC}" "0" "git checkout exit status"
+	[[ ! -e "${left}" ]] || fail "the directory of the killed rekey.sh is still there"
+}
+
+# The pid file sits next to the copies, not among them: a SOPS-managed
+# file under a top-level directory "pid", or named "pid", is re-keyed.
+test_rekey_files_named_like_its_pid_file() {
+	new_repo repo
+	mkdir pid
+	printf 'A=1\n' >pid/x.env
+	printf 'B=2\n' >pid.secret
+	printf 'pid/*.env filter=sops diff=sops\n*.secret filter=sops diff=sops\n' >.gitattributes
+	git add .gitattributes pid/x.env pid.secret
+	git commit -q -m "secrets under pid/"
+	write_sops_yaml "${AGE_PUB_B}"
+	run "${TOOL}/rekey.sh"
+	assert_eq "${RC}" "0" "rekey.sh exit status"
+	assert_contains "${OUT}" "re-keyed  pid/x.env" "rekey.sh output"
+	assert_contains "${OUT}" "re-keyed  pid.secret" "rekey.sh output"
+	assert_eq "$(stored pid/x.env | decrypt_as_b)" "A=1" "key B decrypts the staged blob"
+}
