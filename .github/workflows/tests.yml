@@ -187,6 +187,12 @@ jobs:
           export PATH="${temp}/tools:${PATH}"
           export SOPS_AGE_KEY_FILE="${temp}/age-key.txt"
           age-keygen -pq=false -o "${SOPS_AGE_KEY_FILE}" 2>/dev/null
+          # As in tests/lib.sh: a commit starts `git maintenance run
+          # --auto` in the background, and with git 2.54 it can pack the
+          # loose objects while the clone below copies them ("failed to
+          # copy file"). The runner is thrown away after the job.
+          git config --global maintenance.auto false
+          git config --global gc.auto 0
 
           git init -q "${temp}/encrypted"
           cd "${temp}/encrypted"
