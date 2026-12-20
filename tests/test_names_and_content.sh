@@ -98,18 +98,22 @@ test_names_awkward_file_names_round_trip() {
 # SEC-007). Every script that names a file, each with such a name. The
 # filters and the merge driver get the name as an argument, as git gives
 # it; the others find it in the index. No file of that name is made.
-test_names_with_control_characters_are_quoted_in_messages() {
+#
+# quoted_names_in_messages [<VAR=value>...] : the checks, with these
+# variables in the environment of every script
+quoted_names_in_messages() {
 	local name=$'red\033[31m\nline.secret' shown='"red\033[31m\nline.secret"' oid
+	local with=(env "$@")
 	index_takes "${name}"
 	[[ ${#REFUSED[@]} -eq 0 ]] || skip "git takes no index entry named $(printf '%q' "${name}")"
 
 	new_repo dotenv-repo dotenv
-	run "${TOOL}/clean-filter.sh" "${name}" <<<'A=1'
+	run "${with[@]}" "${TOOL}/clean-filter.sh" "${name}" <<<'A=1'
 	assert_eq "${RC}" "0" "clean filter exit status"
 	assert_contains "${OUT}" "encrypting new file ${shown}"$'\n' "clean filter"
 	assert_not_contains "${OUT}" $'\033' "clean filter"
 
-	run "${TOOL}/smudge-filter.sh" dotenv "${name}" <<<'A=not encrypted'
+	run "${with[@]}" "${TOOL}/smudge-filter.sh" dotenv "${name}" <<<'A=not encrypted'
 	assert_ne "${RC}" "0" "smudge filter exit status"
 	assert_contains "${OUT}" "cannot decrypt ${shown} (" "smudge filter"
 	assert_not_contains "${OUT}" $'\033' "smudge filter"
@@ -119,7 +123,7 @@ test_names_with_control_characters_are_quoted_in_messages() {
 	printf 'A=1\n' >../base
 	printf 'A=2\n' >../ours
 	printf 'A=3\n' >../theirs
-	run "${TOOL}/merge-driver.sh" ../base ../ours ../theirs 7 "${name}"
+	run "${with[@]}" "${TOOL}/merge-driver.sh" ../base ../ours ../theirs 7 "${name}"
 	assert_eq "${RC}" "1" "merge driver exit status"
 	assert_contains "${OUT}" "CONFLICT in ${shown}: both sides" "merge driver"
 	assert_contains "${OUT}" 'plaintext backup "red\033[31m\nline.secret.orig", which' "merge driver"
@@ -132,7 +136,7 @@ test_names_with_control_characters_are_quoted_in_messages() {
 	oid="$(printf 'A=1\n' | sops encrypt --input-type binary --output-type json --filename-override any.secret | git hash-object -w --stdin)"
 	git update-index --add --cacheinfo "100644,${oid},${name}"
 
-	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/preflight.sh"
+	run "${with[@]}" SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/preflight.sh"
 	assert_eq "${RC}" "1" "preflight.sh exit status"
 	assert_contains "${OUT}" "sops cannot decrypt ${shown} (" "preflight.sh"
 	assert_not_contains "${OUT}" $'\033' "preflight.sh"
@@ -140,12 +144,12 @@ test_names_with_control_characters_are_quoted_in_messages() {
 	# One more recipient: the keys change. Without the key, sops updatekeys
 	# fails, and what it said, which names the file, is shown too.
 	write_sops_yaml "${AGE_PUB_B}"
-	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh"
+	run "${with[@]}" SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh"
 	assert_eq "${RC}" "1" "rekey.sh exit status without the key"
 	assert_contains "${OUT}" "FAILED  ${shown}: sops updatekeys said:"$'\n' "rekey.sh without the key"
 	assert_contains "${OUT}" "red?[31m" "rekey.sh without the key: what sops said, with the ESC as ?"
 	assert_not_contains "${OUT}" $'\033' "rekey.sh without the key"
-	run "${TOOL}/rekey.sh"
+	run "${with[@]}" "${TOOL}/rekey.sh"
 	assert_eq "${RC}" "0" "rekey.sh exit status"
 	assert_contains "${OUT}" "re-keyed  ${shown}"$'\n' "rekey.sh"
 	assert_not_contains "${OUT}" $'\033' "rekey.sh"
@@ -153,10 +157,28 @@ test_names_with_control_characters_are_quoted_in_messages() {
 	# Committed in plaintext: install.sh lists it.
 	oid="$(printf 'A=1\n' | git hash-object -w --stdin)"
 	git update-index --cacheinfo "100644,${oid},${name}"
-	run "${TOOL}/install.sh"
+	run "${with[@]}" "${TOOL}/install.sh"
 	assert_eq "${RC}" "3" "install.sh exit status"
 	assert_contains "${OUT}" $'\n'"   - ${shown}  (index)" "install.sh"
 	assert_not_contains "${OUT}" $'\033' "install.sh"
+
+	run "${with[@]}" "${TOOL}/encryption-guard.sh"
+	assert_eq "${RC}" "1" "guard exit status"
+	assert_contains "${OUT}" $'\n'"   - ${shown}  (" "guard"
+	assert_not_contains "${OUT}" $'\033' "guard"
+}
+
+test_names_with_control_characters_are_quoted_in_messages() {
+	quoted_names_in_messages
+}
+
+# The same with xpg_echo exported in BASHOPTS by the caller (bash 4.1 and
+# later read it at start): echo would turn the escapes of a quoted name
+# back into a newline and an ESC, and take a layer of escapes off the
+# commands to paste. Bash before 4.1 reads no BASHOPTS; there this shows
+# nothing and passes.
+test_names_stay_quoted_when_the_caller_exports_xpg_echo() {
+	quoted_names_in_messages BASHOPTS=xpg_echo
 }
 
 test_content_json_round_trips_byte_for_byte() {
