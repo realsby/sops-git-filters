@@ -31,6 +31,10 @@
 # ╚══════════════════════════════════════════════════════════════════╝
 
 set -euo pipefail
+# echo prints its arguments as they are, also when the caller exported
+# xpg_echo in BASHOPTS: a file name may hold a backslash and digits,
+# which echo would turn into a control character.
+shopt -u xpg_echo
 
 TARGET_ROOT=""
 QUIET=0
