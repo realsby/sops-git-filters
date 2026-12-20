@@ -803,7 +803,8 @@ test_allow_install_writes_the_list_once() {
 	assert_eq "$(the_list)" "" "the list of a clone before install.sh"
 	run "${TOOL}/install.sh"
 	assert_eq "${RC}" "0" "install.sh exit status"
-	assert_contains "${OUT}" "Key services: this clone allows these from now on (${ALLOW_KEY} in .git/config)," "install.sh says what it allowed"
+	assert_contains "${OUT}" "Key services: this clone allows these from now on (${ALLOW_KEY} in .git/config)." "install.sh says what it allowed"
+	assert_contains "${OUT}" "  Read from the default branch (origin/main, commit $(git rev-parse origin/main | cut -c1-12))."$'\n' "install.sh says which commit it read"
 	assert_contains "${OUT}" "    kms ${KMS_ARN}"$'\n'"    kms ${KMS_ARN} ${KMS_ROLE}"$'\n' "install.sh names the key services"
 	assert_eq "$(the_list)" "kms ${KMS_ARN}"$'\n'"kms ${KMS_ARN} ${KMS_ROLE}" "the list"
 	assert_eq "$(git config --show-origin --get-all "${ALLOW_KEY}" | grep -c 'file:\.git/config')" "2" "where the list is"
@@ -875,9 +876,111 @@ test_allow_install_keeps_a_list_set_outside_the_clone() {
 	assert_not_contains "$(cat ../sops-started)" "v.secret" "sops was started for v.secret"
 }
 
-# The first list comes from the commit that is checked out, not from the
-# index: what is staged, or the other side of a merge that is still in
-# progress, is nothing anyone has accepted yet.
+# The first list comes from the default branch: the commit that
+# refs/remotes/origin/HEAD points to. Not from the branch that is checked
+# out: its files are what the list is there to judge. And the secrets of
+# the default branch are the files its own .gitattributes marks.
+test_allow_install_reads_the_first_list_from_the_default_branch() {
+	new_repo origin
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	# main: .env names an age key and a KMS key, old.secret a GCP key, and
+	# an example in the docs, which is no secret there, names a Vault.
+	set_list none "kms ${KMS_ARN}" "$(service_line gcp_kms)"
+	stored .env | with_kms_key "${KMS_ARN}" | commit_blob .env "re-keyed for a KMS key"
+	foreign_doc gcp_kms | commit_blob old.secret "a secret for a GCP key"
+	foreign_doc hc_vault | commit_blob example.json "an example for the docs"
+	cd ..
+	# A branch someone pushed, from a clone without the filters: a new
+	# secret that names a Vault, old.secret is gone, and its .gitattributes
+	# makes the example a secret.
+	git clone -q origin theirs
+	(
+		cd theirs || exit 1
+		git checkout -q -b review-me
+		foreign_doc hc_vault | swap "${VAULT}" "${VAULT}/theirs" | commit_blob ci.secret "ci settings"
+		git update-index --force-remove old.secret
+		printf 'example.json filter=sops diff=sops\n' >>.gitattributes
+		git add .gitattributes
+		git commit -q -m "remove old.secret, and the example is a secret"
+		git push -q origin review-me
+	)
+
+	# A clone that checks the branch out before install.sh runs.
+	fresh_clone origin clone
+	git checkout -q review-me
+	watching_sops
+	watched "${TOOL}/install.sh"
+	assert_contains "${OUT}" "Key services: this clone allows these from now on (${ALLOW_KEY} in .git/config)." "install.sh says what it allowed"
+	assert_contains "${OUT}" "  Read from the default branch (origin/main, commit $(git rev-parse origin/main | cut -c1-12))."$'\n' "install.sh says which commit it read"
+	assert_eq "$(the_list)" "kms ${KMS_ARN}"$'\n'"$(service_line gcp_kms)" "the list: the secrets of main, and nothing of the branch"
+	# What the branch brings is held to that list at once.
+	assert_eq "${RC}" "3" "install.sh exit status"
+	assert_contains "${OUT}" " KEY SERVICES THIS CLONE DOES NOT ALLOW" "install.sh lists the files of the branch"
+	assert_contains "${OUT}" "   - ci.secret"$'\n' "the new secret of the branch"
+	assert_contains "${OUT}" "   - example.json"$'\n' "the file the branch made a secret"
+	assert_contains "${OUT}" "   git config --local --add ${ALLOW_KEY} 'hc_vault ${VAULT}/theirs'"$'\n' "the line that would allow it"
+	assert_not_contains "$(cat ../sops-started)" "ci.secret" "sops was started for ci.secret"
+	assert_not_contains "$(cat ../sops-started)" "example.json" "sops was started for example.json"
+	assert_eq "$(cat ci.secret)" "$(foreign_doc hc_vault | swap "${VAULT}" "${VAULT}/theirs")" "ci.secret is left as ciphertext"
+	assert_eq "$(cat .env)" "A=1" ".env, which names what main names, was decrypted"
+	assert_eq "$(ls -d "${TMPDIR}"/tmp.* 2>/dev/null || true)" "" "the temporary index is gone"
+	cd ..
+
+	# A clone at an older commit, from before the KMS key: the list holds
+	# the key all the same, and the .env of main checks out.
+	fresh_clone origin clone2
+	git checkout -q --detach origin/main~3
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "0" "install.sh exit status at an older commit"
+	assert_eq "$(the_list)" "kms ${KMS_ARN}"$'\n'"$(service_line gcp_kms)" "the list at an older commit"
+	rm .env
+	run git checkout -q origin/main -- .env
+	assert_eq "${RC}" "0" "checkout of the .env of main"
+	assert_eq "$(cat .env)" "A=1" ".env of main"
+	assert_contains "$(git cat-file blob :.env)" "${KMS_ARN}" "the .env of main names the KMS key"
+}
+
+# A clone without refs/remotes/origin/HEAD has no default branch to
+# read: the first list comes from the commit that is checked out, and
+# install.sh says so.
+test_allow_install_reads_the_checked_out_commit_without_a_default_branch() {
+	new_repo origin
+	foreign_doc kms | commit_blob a.secret "a secret for a KMS key"
+
+	# No remote at all.
+	set_list
+	run "${TOOL}/install.sh"
+	assert_contains "${OUT}" "  Read from the checked-out commit ($(git rev-parse HEAD | cut -c1-12)): this clone has no refs/remotes/origin/HEAD, which names the default branch."$'\n' "install.sh says which commit it read"
+	assert_eq "$(the_list)" "kms ${KMS_ARN}" "the list of a repository without a remote"
+	cd ..
+
+	# The ref is gone (git remote set-head origin -d), or was never set (a
+	# repository made with git init and git fetch, the checkout of a CI job).
+	fresh_clone origin clone
+	git remote set-head origin -d
+	run "${TOOL}/install.sh"
+	assert_contains "${OUT}" "  Read from the checked-out commit ($(git rev-parse HEAD | cut -c1-12)): this clone has no refs/remotes/origin/HEAD" "install.sh says which commit it read"
+	assert_eq "$(the_list)" "kms ${KMS_ARN}" "the list"
+	cd ..
+
+	# No commit yet: nothing names a key service.
+	git_init unborn
+	cd unborn || exit 1
+	vendor_tool
+	# shellcheck disable=SC2119  # no extra recipients here
+	write_sops_yaml
+	printf '.env filter=sops diff=sops\n' >.gitattributes
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "0" "install.sh exit status in a repository without a commit"
+	assert_contains "${OUT}" "Key services: this clone allows none from now on (${ALLOW_KEY} = none in .git/config)."$'\n'"  This repository has no commit yet, so no secret names one." "install.sh says what it allowed"
+	assert_eq "$(the_list)" "none" "the list of a repository without a commit"
+}
+
+# The first list comes from a commit, not from the index: what is
+# staged, or the other side of a merge that is still in progress, is
+# nothing anyone has accepted yet.
 test_allow_install_takes_the_first_list_from_the_commit() {
 	local ours theirs staged
 	new_repo origin
@@ -1032,6 +1135,7 @@ test_allow_preflight_fails_without_starting_sops() {
 	without_sops "${TOOL}/preflight.sh"
 	assert_eq "${RC}" "1" "preflight.sh exit status without a list"
 	assert_contains "${OUT}" "This clone has no list yet (${ALLOW_KEY} is not set). install.sh writes one" "preflight.sh without a list"
+	assert_contains "${OUT}" "from the secrets of the default branch (origin/HEAD;" "preflight.sh says where the list comes from"
 	# Not the line for one key service: a list of one value would keep
 	# install.sh from writing the whole one.
 	assert_not_contains "${OUT}" "git config --local --add" "preflight.sh without a list"
@@ -1065,6 +1169,31 @@ test_allow_rekey_does_not_ask_a_key_service_off_the_list() {
 	done
 	assert_contains "${OUT}" "0 file(s) re-keyed and staged, 0 already match .sops.yaml, 6 failed." "rekey.sh summary"
 	sops_was_not_started
+	assert_eq "$(git ls-files -s)" "${index_before}" "the index"
+
+	# --dry-run asks the key service for the data key too: the same refusal.
+	without_sops "${TOOL}/rekey.sh" --dry-run
+	assert_eq "${RC}" "1" "rekey.sh --dry-run exit status"
+	assert_contains "${OUT}" "FAILED  kms.secret: the stored version names a key service that this clone does not allow:" "rekey.sh --dry-run"
+	assert_contains "${OUT}" "Dry run: 0 file(s) would be re-keyed, 0 already match .sops.yaml, 6 failed." "rekey.sh --dry-run summary"
+	sops_was_not_started "--dry-run"
+
+	# --check asks no key service: sops compares the names of the keys and
+	# stops at its question, before it wants the data key. So it does not
+	# ask the list either: it names the keys of every file, also in a
+	# clone without a list (a CI job, which runs no install.sh).
+	set_list
+	watching_sops
+	watched "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status"
+	assert_not_contains "${OUT}" "does not allow" "rekey.sh --check"
+	for type in ${KEY_TYPES}; do
+		assert_contains "${OUT}" "differs  ${type}.secret"$'\n' "rekey.sh --check on the ${type} file"
+	done
+	assert_contains "${OUT}" "          removed: ${KMS_ARN}"$'\n' "rekey.sh --check names the KMS key"
+	assert_contains "${OUT}" "Check: 0 file(s) match .sops.yaml, 6 name other keys, 0 could not be checked." "rekey.sh --check summary"
+	assert_contains "$(cat ../sops-started)" " updatekeys " "sops was started for the check"
+	assert_not_contains "$(cat ../sops-started)" "--yes" "sops updatekeys got --yes from rekey.sh --check"
 	assert_eq "$(git ls-files -s)" "${index_before}" "the index"
 }
 
@@ -1103,6 +1232,104 @@ STUB
 	run env SGF_FAKE_RESULT="${PWD}/../result.json" PATH="${PWD}/../fake-updatekeys:${PATH}" "${TOOL}/rekey.sh"
 	assert_eq "${RC}" "0" "rekey.sh exit status with the key service on the list"
 	assert_eq "$(stored .env)" "$(cat ../result.json)" "the staged blob"
+}
+
+# ── File names in the refusals ────
+# A refusal names the file as git prints it: a name with a control
+# character in double quotes, with C-style escapes, so that it cannot
+# start a line of its own in the message or a terminal escape
+# (tests/test_names_and_content.sh). Every message of this file's
+# checks that names a file, with such a name. No file of that name is
+# made: the filters and the merge driver get it as an argument, the
+# others find it in the index.
+test_allow_refusals_name_a_file_as_git_prints_it() {
+	local name=$'red\033[31m\nline.secret' shown='"red\033[31m\nline.secret"' oid
+	index_takes "${name}"
+	[[ ${#REFUSED[@]} -eq 0 ]] || skip "git takes no index entry named $(printf '%q' "${name}")"
+	new_repo repo
+	never_sops
+
+	without_sops "${TOOL}/smudge-filter.sh" json "${name}" <<<"$(foreign_doc hc_vault)"
+	assert_eq "${RC}" "1" "smudge filter exit status"
+	assert_contains "${OUT}" "sops smudge filter: ${shown} names a key service that this clone does not allow:"$'\n' "smudge filter"
+	assert_not_contains "${OUT}" $'\033' "smudge filter"
+
+	# The clean filter: a foreign document in the working tree, ...
+	without_sops "${TOOL}/clean-filter.sh" "${name}" <<<"$(foreign_doc kms)"
+	assert_ne "${RC}" "0" "clean filter exit status, a foreign document"
+	assert_contains "${OUT}" "ERROR: ${shown} is a SOPS document, but not the version git holds, and it names a key"$'\n' "clean filter, a foreign document"
+	assert_not_contains "${OUT}" $'\033' "clean filter, a foreign document"
+	# ... what sops returned, ...
+	foreign_doc kms >../result.json
+	stub "${PWD}/../fake-encrypt" sops <<'STUB'
+case " $* " in
+*" encrypt "*)
+	cat >/dev/null
+	cat "${SGF_FAKE_RESULT}"
+	exit 0
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+	run env SGF_FAKE_RESULT="${PWD}/../result.json" PATH="${PWD}/../fake-encrypt:${PATH}" "${TOOL}/clean-filter.sh" "${name}" <<<'A=1'
+	assert_ne "${RC}" "0" "clean filter exit status, a result off the list"
+	assert_contains "${OUT}" "ERROR: .sops.yaml gives ${shown} a key service that this clone does not allow. Refusing to stage it:"$'\n' "clean filter, a result off the list"
+	assert_not_contains "${OUT}" $'\033' "clean filter, a result off the list"
+	# ... and the version git holds.
+	oid="$(foreign_doc gcp_kms | git hash-object -w --stdin)"
+	git update-index --add --cacheinfo "100644,${oid},${name}"
+	without_sops "${TOOL}/clean-filter.sh" "${name}" <<<'A=2'
+	assert_ne "${RC}" "0" "clean filter exit status, the version git holds"
+	assert_contains "${OUT}" "ERROR: the version of ${shown} that git holds names a key service that this clone does not allow:"$'\n' "clean filter, the version git holds"
+	assert_not_contains "${OUT}" $'\033' "clean filter, the version git holds"
+
+	# The merge driver: a version off the list, and one with a NUL byte.
+	: >../empty
+	: >../ours
+	foreign_doc azure_kv >../theirs
+	without_sops "${TOOL}/merge-driver.sh" ../empty ../ours ../theirs 7 "${name}"
+	assert_eq "${RC}" "129" "merge driver exit status"
+	assert_contains "${OUT}" "sops merge driver: their version of ${shown} names a key service that this clone does not allow:"$'\n' "merge driver"
+	assert_not_contains "${OUT}" $'\033' "merge driver"
+	printf '\000' >>../theirs
+	without_sops "${TOOL}/merge-driver.sh" ../empty ../ours ../theirs 7 "${name}"
+	assert_eq "${RC}" "129" "merge driver exit status, a NUL byte"
+	assert_contains "${OUT}" "sops merge driver: their version of ${shown} holds NUL bytes: it is not a SOPS document." "merge driver, a NUL byte"
+	assert_not_contains "${OUT}" $'\033' "merge driver, a NUL byte"
+
+	# The scripts that read the index.
+	without_sops "${TOOL}/preflight.sh"
+	assert_eq "${RC}" "1" "preflight.sh exit status"
+	assert_contains "${OUT}" "preflight: ${shown} names a key service that this clone does not allow:"$'\n' "preflight.sh"
+	assert_not_contains "${OUT}" $'\033' "preflight.sh"
+
+	without_sops "${TOOL}/rekey.sh"
+	assert_eq "${RC}" "1" "rekey.sh exit status"
+	assert_contains "${OUT}" "FAILED  ${shown}: the stored version names a key service that this clone does not allow:"$'\n' "rekey.sh"
+	assert_not_contains "${OUT}" $'\033' "rekey.sh"
+	# What sops updatekeys returned names one: the stored version is allowed.
+	set_list none "$(service_line gcp_kms)"
+	stub "${PWD}/../fake-updatekeys" sops <<'STUB'
+case " $* " in
+*" updatekeys "*)
+	for last in "$@"; do :; done
+	cat "${SGF_FAKE_RESULT}" >"${last}"
+	exit 0
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+	run env SGF_FAKE_RESULT="${PWD}/../result.json" PATH="${PWD}/../fake-updatekeys:${PATH}" "${TOOL}/rekey.sh"
+	assert_eq "${RC}" "1" "rekey.sh exit status, a result off the list"
+	assert_contains "${OUT}" "FAILED  ${shown}: .sops.yaml gives it a key service that this clone does not allow:"$'\n' "rekey.sh, a result off the list"
+	assert_not_contains "${OUT}" $'\033' "rekey.sh, a result off the list"
+	set_list none
+
+	without_sops "${TOOL}/install.sh"
+	assert_eq "${RC}" "3" "install.sh exit status"
+	assert_contains "${OUT}" " KEY SERVICES THIS CLONE DOES NOT ALLOW" "install.sh"
+	assert_contains "${OUT}" $'\n'"   - ${shown}"$'\n' "install.sh names the file"
+	assert_not_contains "${OUT}" $'\033' "install.sh"
 }
 
 # ── The way out: "any" ────

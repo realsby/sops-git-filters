@@ -301,6 +301,7 @@ jobs:
         test_names_awkward_file_names_round_trip
         test_names_with_control_characters_are_quoted_in_messages
         test_names_stay_quoted_when_the_caller_exports_xpg_echo
+        test_allow_refusals_name_a_file_as_git_prints_it
         test_merge_a_checkout_sweeps_where_the_path_has_a_newline
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

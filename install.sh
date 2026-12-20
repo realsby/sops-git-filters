@@ -82,12 +82,13 @@
 # ║  The key services this clone may contact: on its first run in a  ║
 # ║  clone (also the first run after an update from before v5.0.0)   ║
 # ║  it writes the list sops-git-filters.allow into .git/config:     ║
-# ║  the key services that the secrets of the checked-out commit     ║
-# ║  name, or "none" when they name age and PGP keys only. From then ║
-# ║  on no script starts sops on a file that names another one       ║
-# ║  (lib.sh). A list that is there, in any git config file, is      ║
-# ║  kept and never added to; files that name a key service outside  ║
-# ║  it are listed at the end.                                       ║
+# ║  the key services that the secrets of the default branch name    ║
+# ║  (refs/remotes/origin/HEAD; in a clone without that ref, the     ║
+# ║  commit that is checked out), or "none" when they name age and   ║
+# ║  PGP keys only. From then on no script starts sops on a file     ║
+# ║  that names another one (lib.sh). A list that is there, in any   ║
+# ║  git config file, is kept and never added to; files that name a  ║
+# ║  key service outside it are listed at the end.                   ║
 # ║                                                                  ║
 # ║  What a merge or a re-key that was killed left under the git     ║
 # ║  directory of this worktree is removed, and named.               ║
@@ -357,14 +358,25 @@ fi
 # this clone, the git setting sops-git-filters.allow, allows each key
 # service the document names (lib.sh). A clone without a list gets one
 # now, before the scripts that enforce it are installed below: the key
-# services that the SOPS-managed files of the checked-out commit name, or
-# "none" when they name age and PGP keys only. So a repository that
-# worked before this run works after it, and a file that names anything
-# else is refused from now on.
+# services that the SOPS-managed files of the default branch name, or
+# "none" when they name age and PGP keys only.
 #
-# Of the commit (HEAD), not of the index: while a merge, a rebase or a
-# cherry-pick is in progress the index holds blobs of the other side,
-# which nobody has accepted yet.
+# The default branch: the commit refs/remotes/origin/HEAD points to,
+# the branch the remote serves by default as of the last clone or fetch.
+# That is what the project has merged, whatever is checked out now.
+# This run may come right after a checkout of someone else's branch, and
+# the files of that branch are what the list is there to judge: they do
+# not get to write it. Nor does the index, which holds blobs of the
+# other side while a merge is in progress. A clone without that ref (no
+# remote named origin, a repository made with git init, the checkout of
+# a CI job) has nothing better than the commit that is checked out.
+#
+# The SOPS-managed files of that commit are found with its own
+# .gitattributes: its tree is read into an index of its own, in a
+# temporary directory, and sgf_managed_entries (lib.sh) lists that one.
+# With the attributes of the working tree, a line added on the branch
+# that is checked out could name a file of the default branch that was
+# never a secret there.
 #
 # Only once. A list that is there is kept and never added to: a later
 # run, after a checkout of someone else's branch, would allow whatever
@@ -372,61 +384,92 @@ fi
 # in .git/config, in the user's own config, or given for this run. Who
 # set a list anywhere has decided what is allowed. To start over:
 # git config --local --unset-all sops-git-filters.allow, then this
-# script, on a branch you trust.
+# script.
 if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
-	# The loop reads the list through a process substitution, whose exit
-	# status is lost: a list that cannot be made must not look like "no
-	# key service is named", which would be written down for good.
-	if ! sgf_ls_managed "${TARGET_ROOT}" >/dev/null; then
-		echo "Error: cannot list the tracked files and their attributes (git's message is above)." >&2
-		echo "Nothing was installed or changed. Fix that and re-run this script." >&2
-		exit 1
+	SEED_COMMIT=""
+	SEED_FROM=""
+	if SEED_COMMIT="$(git -C "${TARGET_ROOT}" rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}' 2>/dev/null)"; then
+		# "origin/main"; a ref name holds no control character.
+		SEED_FROM="$(git -C "${TARGET_ROOT}" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+		SEED_FROM="the default branch (${SEED_FROM:-origin/HEAD}, commit ${SEED_COMMIT:0:12})"
+	elif SEED_COMMIT="$(git -C "${TARGET_ROOT}" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)"; then
+		SEED_FROM="the checked-out commit (${SEED_COMMIT:0:12}): this clone has no refs/remotes/origin/HEAD, which names the default branch"
+	else
+		SEED_COMMIT=""
 	fi
 	ALLOW_SEED=""
-	previous_path=""
-	while IFS= read -r -d '' record; do
-		# "<mode> <object id> <stage>" TAB <path> (lib.sh). An unmerged path
-		# is listed once per stage; its first entry stands for it.
-		path="${record#*$'\t'}"
-		[[ "${path}" != "${previous_path}" ]] || continue
-		previous_path="${path}"
-		index_mode="${record%% *}"
-		[[ "${index_mode}" != "120000" && "${index_mode}" != "160000" ]] || continue
-		head_sha="$(git -C "${TARGET_ROOT}" rev-parse -q --verify "HEAD:${path}" 2>/dev/null || true)"
-		[[ -n "${head_sha}" ]] || continue
-		# In either storage format: a format change that is not finished
-		# still encrypts for the same key services.
-		if sgf_blob_is_sops_doc "${STORE_FORMAT}" "${head_sha}" "${TARGET_ROOT}"; then
-			seed_format="${STORE_FORMAT}"
-		elif sgf_blob_is_sops_doc "${OTHER_FORMAT}" "${head_sha}" "${TARGET_ROOT}"; then
-			seed_format="${OTHER_FORMAT}"
-		else
-			continue
+	if [[ -n "${SEED_COMMIT}" ]]; then
+		# A list that cannot be made must not look like "no key service is
+		# named", which would be written down for good: every failure here
+		# ends this script. core.splitIndex: a split index would leave a
+		# shared part under the git directory.
+		if ! SEED_DIR="$(mktemp -d)"; then
+			echo "Error: cannot make a temporary directory (mktemp -d) to list the secrets of ${SEED_FROM}." >&2
+			echo "No list of key services was written, and nothing was installed. Fix that and re-run this script." >&2
+			exit 1
 		fi
-		seed_doc="$(git -C "${TARGET_ROOT}" cat-file blob "${head_sha}" && printf x)" || continue
-		services="$(sgf_services "${seed_format}" "${seed_doc%x}")" || continue
-		while IFS= read -r service; do
-			# An entry that cannot be compared ("? ...") is never allowed;
-			# the walk below lists the file.
-			case "${service}" in
-			"" | "? "*) continue ;;
-			esac
-			case $'\n'"${ALLOW_SEED}" in
-			*$'\n'"${service}"$'\n'*) ;;
-			*) ALLOW_SEED="${ALLOW_SEED}${service}"$'\n' ;;
-			esac
-		done <<<"${services}"
-	done < <(sgf_ls_managed "${TARGET_ROOT}")
+		trap 'rm -rf -- "${SEED_DIR}"' EXIT
+		trap 'exit 1' HUP INT TERM
+		if ! SEED_LISTING="$(
+			export GIT_INDEX_FILE="${SEED_DIR}/index"
+			git -C "${TARGET_ROOT}" -c core.splitIndex=false read-tree "${SEED_COMMIT}" &&
+				sgf_managed_entries "${TARGET_ROOT}" install.sh "no list of key services was written"
+		)"; then
+			echo "Error: cannot list the SOPS-managed files of ${SEED_FROM} (git's message is above)." >&2
+			echo "No list of key services was written, and nothing was installed. Fix that and re-run this script." >&2
+			exit 1
+		fi
+		rm -rf -- "${SEED_DIR}"
+		trap - EXIT HUP INT TERM
+		while IFS= read -r seed_entry; do
+			# "<mode> <object id> <stage>" TAB <path> (lib.sh). Only the blob
+			# is read; a symlink or a submodule is never filtered.
+			[[ -n "${seed_entry}" ]] || continue
+			seed_entry="${seed_entry%%$'\t'*}"
+			seed_mode="${seed_entry%% *}"
+			seed_sha="${seed_entry#* }"
+			seed_sha="${seed_sha%% *}"
+			[[ "${seed_mode}" != "120000" && "${seed_mode}" != "160000" ]] || continue
+			# In either storage format: a format change that is not finished
+			# still encrypts for the same key services.
+			if sgf_blob_is_sops_doc "${STORE_FORMAT}" "${seed_sha}" "${TARGET_ROOT}"; then
+				seed_format="${STORE_FORMAT}"
+			elif sgf_blob_is_sops_doc "${OTHER_FORMAT}" "${seed_sha}" "${TARGET_ROOT}"; then
+				seed_format="${OTHER_FORMAT}"
+			else
+				continue
+			fi
+			seed_doc="$(git -C "${TARGET_ROOT}" cat-file blob "${seed_sha}" && printf x)" || continue
+			services="$(sgf_services "${seed_format}" "${seed_doc%x}")" || continue
+			while IFS= read -r service; do
+				# An entry that cannot be compared ("? ...") is never allowed;
+				# the walk below lists the file when it is checked out.
+				case "${service}" in
+				"" | "? "*) continue ;;
+				esac
+				case $'\n'"${ALLOW_SEED}" in
+				*$'\n'"${service}"$'\n'*) ;;
+				*) ALLOW_SEED="${ALLOW_SEED}${service}"$'\n' ;;
+				esac
+			done <<<"${services}"
+		done <<<"${SEED_LISTING}"
+	fi
 	if [[ -z "${ALLOW_SEED}" ]]; then
 		git_cfg "${SGF_ALLOW_KEY}" none
 		echo "Key services: this clone allows none from now on (${SGF_ALLOW_KEY} = none in .git/config)."
-		echo "  The secrets of the checked-out commit name age and PGP keys only, which need no key service."
+		if [[ -n "${SEED_COMMIT}" ]]; then
+			echo "  Read from ${SEED_FROM}."
+			echo "  Its secrets name age and PGP keys only, which need no key service."
+		else
+			echo "  This repository has no commit yet, so no secret names one."
+		fi
 	else
 		while IFS= read -r service; do
 			[[ -z "${service}" ]] || git_cfg --add "${SGF_ALLOW_KEY}" "${service}"
 		done <<<"${ALLOW_SEED}"
-		echo "Key services: this clone allows these from now on (${SGF_ALLOW_KEY} in .git/config),"
-		echo "  taken from the secrets of the checked-out commit. Check that each of them is yours:"
+		echo "Key services: this clone allows these from now on (${SGF_ALLOW_KEY} in .git/config)."
+		echo "  Read from ${SEED_FROM}."
+		echo "  Check that each of them is yours:"
 		printf '%s' "${ALLOW_SEED}" | sed 's/^/    /'
 	fi
 	echo "  sops is not started on a file that names another key service. README, \"Allowed key services\"."

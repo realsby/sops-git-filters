@@ -1676,8 +1676,9 @@ sgf_refusal() {
 		# Not the line that allows this one key service: a list with one
 		# value would be a list, and install.sh would add nothing to it.
 		printf '%s%s\n' "$1" "This clone has no list yet (${SGF_ALLOW_KEY} is not set). install.sh writes one on its"
-		printf '%s%s\n' "$1" "next run, from the secrets of the commit that is checked out then: run it on a branch"
-		printf '%s%s\n' "$1" "you trust, and repeat the command. README, \"Allowed key services\"."
+		printf '%s%s\n' "$1" "next run, from the secrets of the default branch (origin/HEAD; in a clone without"
+		printf '%s%s\n' "$1" "that ref, of the commit that is checked out then). Run it, and repeat the command."
+		printf '%s%s\n' "$1" "README, \"Allowed key services\"."
 		return 0
 	fi
 	if [[ -n "$(sgf_allow_commands "" "$2")" ]]; then
