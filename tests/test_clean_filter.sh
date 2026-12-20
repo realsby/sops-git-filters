@@ -222,6 +222,57 @@ test_clean_applies_path_rules_through_a_symlinked_path() {
 	assert_rule_of prod/.env "${AGE_PUB_A}" "${AGE_PUB_B}"
 }
 
+# A SOPS document in a shape the check refuses is ciphertext all the
+# same: keys both in key_groups and outside it, a metadata name of a newer
+# sops, a value in clear. Taken for plaintext, it was encrypted again: the
+# result passed every check and decrypted to that document. The filter
+# refuses it and names the repair, which then stores the plaintext.
+refused_shapes() { # <json|dotenv>
+	local format="$1" name file args
+	if [[ "${format}" == "json" ]]; then
+		args=(--input-type json --output-type binary)
+	else
+		args=(--input-type dotenv --output-type dotenv)
+	fi
+	new_repo "repo-${format}" "${format}"
+	printf 'PW=hunter2\n' >key.secret
+	git add key.secret
+	stored key.secret >../real
+	hide_a_key "${format}" "${AGE_PUB_B}" <../real >both.secret
+	if [[ "${format}" == "json" ]]; then
+		awk '{ print } /"sops": \{$/ { print "\t\t\"new_field\": \"x\"," }' ../real >newer.secret
+		sed 's/"data": "ENC[^"]*"/"data": "PW=hunter2"/' ../real >clear.secret
+	else
+		{ cat ../real && printf 'sops_new_field=x\n'; } >newer.secret
+		sed 's/^PW=ENC\[.*$/PW=hunter2/' ../real >clear.secret
+	fi
+	assert_contains "$(cat clear.secret)" "PW=hunter2" "test fixture: a value in clear (${format})"
+	for name in both newer clear; do
+		file="${name}.secret"
+		run git add "${file}"
+		assert_ne "${RC}" "0" "git add of ${file} (${format})"
+		assert_contains "${OUT}" "the working copy of ${file} is a SOPS document in a shape this tool refuses" "message for ${file} (${format})"
+		assert_contains "${OUT}" "sops decrypt --in-place ${args[*]} " "the repair for ${file} (${format})"
+		assert_eq "$(git ls-files -s -- "${file}")" "" "nothing staged for ${file} (${format})"
+		assert_not_contains "${OUT}" "hunter2" "the message for ${file} (${format})"
+	done
+	run git add both.secret
+	assert_contains "${OUT}" "keys both in" "the reason (${format})"
+
+	# The repair the message names: the stored version decrypts to the secret.
+	sops decrypt --in-place "${args[@]}" both.secret
+	assert_eq "$(cat both.secret)" "PW=hunter2" "decrypted in place (${format})"
+	git add both.secret
+	assert_eq "$(plain_of_stored both.secret "${format}")" "PW=hunter2" "the stored version (${format})"
+	assert_not_contains "$(stored both.secret)" "${AGE_PUB_B}" "the stored version names the hidden key (${format})"
+}
+
+test_clean_refuses_a_sops_document_in_a_refused_shape() {
+	refused_shapes json
+	cd ..
+	refused_shapes dotenv
+}
+
 # The filter must check what sops returns. This stand-in behaves like
 # sops <= 3.10.2 under a creation rule with encrypted_regex: a proper
 # envelope around content left in clear.
@@ -386,8 +437,11 @@ test_clean_stores_ciphertext_input_unchanged() {
 }
 
 # "Stored unchanged" is only for a document sops wrote. An envelope with a
-# secret in clear added to it is content like any other: it is encrypted.
-# The first input is the example from the review of that shortcut.
+# secret in clear added to it, and no MAC, is content like any other: it
+# is encrypted. The first input is the example from the review of that
+# shortcut. A real envelope edited by hand is ciphertext in a shape the
+# check refuses: it is not encrypted again (it would decrypt to that
+# ciphertext), and nothing is staged.
 test_clean_encrypts_an_envelope_with_plaintext_added() {
 	new_repo repo
 	printf '{"data":"","sops":{},"credentials":{"password":"hunter2"}}\n' >one.secret
@@ -404,9 +458,11 @@ test_clean_encrypts_an_envelope_with_plaintext_added() {
 	printf '%s\n' "${envelope}" | sed '$d' >two.secret
 	printf ',\n\t"credentials": {"password": "hunter2"}\n}\n' >>two.secret
 	assert_contains "$(cat two.secret)" '"data": "ENC[AES256_GCM' "test fixture: a real envelope"
-	git add two.secret
-	assert_not_contains "$(stored two.secret)" "hunter2" "index blob of the edited envelope"
-	assert_contains "$(plain_of_stored two.secret)" '"password": "hunter2"' "decrypted blob of the edited envelope"
+	run git add two.secret
+	assert_ne "${RC}" "0" "git add of the edited envelope"
+	assert_contains "${OUT}" "the working copy of two.secret is a SOPS document in a shape this tool refuses" "the message"
+	assert_not_contains "${OUT}" "hunter2" "the message"
+	assert_eq "$(stored two.secret)" "${envelope}" "index blob of the edited envelope"
 }
 
 # ── A SOPS document that is not the version git holds (audit A-13) ────

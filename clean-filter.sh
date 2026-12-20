@@ -280,6 +280,29 @@ elif sgf_is_sops_doc "${OTHER_FORMAT}" "${INPUT}"; then
 	echo "       but .sops-filter.conf says ${STORE_FORMAT}. Refusing to encrypt ciphertext again." >&2
 	echo "       Decrypt the working copy first, then stage it." >&2
 	exit 1
+elif shape="$(printf '%s' "${INPUT}" | sgf_sops_shape)"; then
+	# A SOPS document in a shape the checks refuse (lib.sh, sgf_sops_shape):
+	# ciphertext all the same, never plaintext to encrypt. A clone where
+	# install.sh left it undecrypted holds the very blob git holds: that
+	# goes back unchanged, so git status keeps working and the guard keeps
+	# naming it. Anything else is refused.
+	why="$(printf '%s' "${INPUT}" | sgf_doc_problem "${shape}")"
+	input_id="$(printf '%s' "${INPUT}" | tr -d '\r' | git hash-object --stdin 2>/dev/null || true)"
+	if [[ -n "${input_id}" && "${input_id}" == "${STORED_ID}" ]]; then
+		echo "sops clean filter: ${FILENAME} holds the SOPS document git holds, in a shape this tool refuses${why:+ (${why})} — storing it unchanged" >&2
+		echo "  To store it as this tool expects, decrypt it in place, then stage it again:" >&2
+		echo "    $(sgf_decrypt_command "${shape}" "${PASTE_PATH}")" >&2
+		git cat-file blob "${STORED_ID}"
+		exit 0
+	fi
+	echo "ERROR: the working copy of ${FILENAME} is a SOPS document in a shape this tool refuses" >&2
+	[[ -z "${why}" ]] || echo "       (${why})." >&2
+	echo "       Refusing to encrypt ciphertext again: it would decrypt to ciphertext, not to the secret." >&2
+	echo "       Decrypt it in place, then stage it:" >&2
+	echo "         $(sgf_decrypt_command "${shape}" "${PASTE_PATH}")" >&2
+	echo "       If the reason is a key that sops does not write and your sops is newer than" >&2
+	echo "       this tool, update sops-git-filters instead." >&2
+	exit 1
 fi
 
 # ── dotenv: refuse input the format would store in clear ────
