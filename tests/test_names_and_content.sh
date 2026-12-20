@@ -118,6 +118,23 @@ quoted_names_in_messages() {
 	assert_contains "${OUT}" "cannot decrypt ${shown} (" "smudge filter"
 	assert_not_contains "${OUT}" $'\033' "smudge filter"
 
+	# A SOPS document in a shape the filter refuses (a metadata name of a
+	# newer sops): refused as the working copy, stored unchanged as the
+	# blob git holds.
+	printf 'A=1\n' | sops encrypt --input-type dotenv --output-type dotenv --filename-override any.secret >../doc
+	printf 'sops_new_field=x\n' >>../doc
+	run "${with[@]}" "${TOOL}/clean-filter.sh" "${name}" <../doc
+	assert_ne "${RC}" "0" "clean filter exit status, a refused shape"
+	assert_contains "${OUT}" "the working copy of ${shown} is a SOPS document in a shape" "clean filter, a refused shape"
+	assert_not_contains "${OUT}" $'\033' "clean filter, a refused shape"
+	oid="$(git hash-object -w ../doc)"
+	git update-index --add --cacheinfo "100644,${oid},${name}"
+	run "${with[@]}" "${TOOL}/clean-filter.sh" "${name}" <../doc
+	assert_eq "${RC}" "0" "clean filter exit status, the refused shape git holds"
+	assert_contains "${OUT}" "sops clean filter: ${shown} holds the SOPS document git holds" "clean filter, the refused shape git holds"
+	assert_not_contains "${OUT}" $'\033' "clean filter, the refused shape git holds"
+	git rm -q --cached -- "${name}"
+
 	# A conflict in the dotenv format: the message names the file, the
 	# backup git mergetool leaves, and the commands to paste.
 	printf 'A=1\n' >../base
