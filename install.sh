@@ -113,6 +113,11 @@ set -euo pipefail
 
 # Byte-wise pattern matching, whatever the caller's locale is.
 export LC_ALL=C
+# echo prints its arguments as they are, also when the caller exported
+# xpg_echo in BASHOPTS: the messages carry file names with C-style
+# escapes (lib.sh, sgf_quote_name), which echo would turn back into
+# control characters.
+shopt -u xpg_echo
 
 # Physical paths (pwd -P), here and for the repository below: git reports
 # the top level with symlinks resolved, and a path reached through a
@@ -440,6 +445,11 @@ while IFS= read -r -d '' record; do
 	[[ "${path}" != "${previous_path}" ]] || continue
 	previous_path="${path}"
 	FOUND_ANY=1
+	# The name as the messages print it: one with a control character as
+	# git prints it (lib.sh), so that it cannot forge a line of the report
+	# or a terminal escape.
+	sgf_quote_name "${path}"
+	shown="${REPLY}"
 	f="${TARGET_ROOT}/${path}"
 
 	index_mode="${record%% *}"
@@ -464,10 +474,10 @@ while IFS= read -r -d '' record; do
 	# Encrypted in the other storage format (a format change that is not
 	# finished) is its own case: it needs re-encrypting.
 	if sgf_blob_is_sops_doc "${OTHER_FORMAT}" "${index_sha}" "${TARGET_ROOT}"; then
-		OTHER_FORMAT_IN_GIT="${OTHER_FORMAT_IN_GIT}   - ${path}"$'\n'
+		OTHER_FORMAT_IN_GIT="${OTHER_FORMAT_IN_GIT}   - ${shown}"$'\n'
 		if [[ "${head_plain}" -eq 1 ]]; then
 			why="$(sgf_blob_problem "${STORE_FORMAT}" "${head_sha}" "${TARGET_ROOT}")"
-			PLAINTEXT_IN_GIT="${PLAINTEXT_IN_GIT}   - ${path}  (HEAD)${why:+  [${why}]}"$'\n'
+			PLAINTEXT_IN_GIT="${PLAINTEXT_IN_GIT}   - ${shown}  (HEAD)${why:+  [${why}]}"$'\n'
 		fi
 		continue
 	fi
@@ -485,7 +495,7 @@ while IFS= read -r -d '' record; do
 	fi
 	if [[ -n "${where}" ]]; then
 		# In brackets: what the check found (a line or a key, never a value).
-		PLAINTEXT_IN_GIT="${PLAINTEXT_IN_GIT}   - ${path}  (${where})${why:+  [${why}]}"$'\n'
+		PLAINTEXT_IN_GIT="${PLAINTEXT_IN_GIT}   - ${shown}  (${where})${why:+  [${why}]}"$'\n'
 		# Nothing to decrypt when the index version is not ciphertext.
 		[[ "${where}" == "HEAD" ]] || continue
 	fi
@@ -518,7 +528,7 @@ while IFS= read -r -d '' record; do
 	# change). The file is left as it is and listed at the end.
 	if sgf_through_symlink "${TARGET_ROOT}" "${path}" ||
 		[[ -n "$(find "${f}" -prune -links +1 2>/dev/null)" ]]; then
-		THROUGH_A_LINK="${THROUGH_A_LINK}   - ${path}"$'\n'
+		THROUGH_A_LINK="${THROUGH_A_LINK}   - ${shown}"$'\n'
 		continue
 	fi
 
@@ -535,7 +545,7 @@ while IFS= read -r -d '' record; do
 		sops decrypt ${DECRYPT_ARGS} --filename-override "${path}" 2>"${decrypt_stderr}" |
 		sgf_cat_counting_nuls) && sgf_split_counted; then
 		if [[ "${SGF_NUL_COUNT}" != "0" ]]; then
-			HOLDS_NUL_BYTES="${HOLDS_NUL_BYTES}   - ${path}"$'\n'
+			HOLDS_NUL_BYTES="${HOLDS_NUL_BYTES}   - ${shown}"$'\n'
 			continue
 		fi
 		printf '%s' "${SGF_CONTENT}" >"${f}"
@@ -545,10 +555,10 @@ while IFS= read -r -d '' record; do
 		# the clean filter (which reuses the identical blob) and records
 		# fresh stat data, so `git status` is clean again.
 		git -C "${TARGET_ROOT}" update-index -- "${path}" 2>/dev/null ||
-			echo "⚠  Could not refresh index stat for ${path}; run: git add -- $(sgf_paste_pathspec "${TARGET_ROOT}/${path}")" >&2
-		echo "Re-smudged ${path} (was raw ciphertext from a pre-setup checkout)."
+			echo "⚠  Could not refresh index stat for ${shown}; run: git add -- $(sgf_paste_pathspec "${TARGET_ROOT}/${path}")" >&2
+		echo "Re-smudged ${shown} (was raw ciphertext from a pre-setup checkout)."
 	else
-		STILL_ENCRYPTED="${STILL_ENCRYPTED}   - ${path}"$'\n'
+		STILL_ENCRYPTED="${STILL_ENCRYPTED}   - ${shown}"$'\n'
 		# For the hint at the end: the kinds of key these files name.
 		for key_type in $(git -C "${TARGET_ROOT}" cat-file blob "${index_sha}" | sgf_doc_key_types); do
 			case " ${STILL_ENCRYPTED_KEY_TYPES} " in

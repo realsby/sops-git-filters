@@ -374,7 +374,8 @@ test_lib_paste_path_and_pathspec() {
 	for p in "/r/a b'c.env" "/r/'" "/r/''" "/r/\\'" '/r/x\y' '/r/x\\' \
 		$'/r/.env.prod\n' $'/r/.env.prod\n\n' $'/r/a\nb.env' $'\n' \
 		'-rf' '/r/$(touch pwned)' '/r/`touch pwned`' '/r/$HOME' '/r/*?[x]' \
-		'/r/a&b' $'/r/\xff\'' ''; do
+		'/r/a&b' $'/r/\xff\'' '' \
+		$'/r/esc\033[31mred\'$(touch pwned)' $'/r/\001\177\t\r"\\' $'/r/x\\\n\'' $'/r/[a]\n'; do
 		x=""
 		eval "x=$(sgf_paste_path "${p}")"
 		assert_eq "${x}" "${p}" "sgf_paste_path, pasted back: $(printf '%q' "${p}")"
@@ -384,8 +385,59 @@ test_lib_paste_path_and_pathspec() {
 		*[\*\?\[\\]*) assert_eq "${x}" ":(literal)${p}" "sgf_paste_pathspec, pasted back: $(printf '%q' "${p}")" ;;
 		*) assert_eq "${x}" "${p}" "sgf_paste_pathspec, pasted back: $(printf '%q' "${p}")" ;;
 		esac
+		# A control character of the name is not printed as it is, but as
+		# an escape of a $'...' string (audit SEC-007).
+		case "$(sgf_paste_path "${p}")$(sgf_paste_pathspec "${p}")" in
+		*[[:cntrl:]]*) fail "a control character in the quoted path: $(printf '%q' "${p}")" ;;
+		esac
 	done
+	assert_eq "$(sgf_paste_path $'/r/a\nb\'c')" "\$'/r/a\\nb\\'c'" "a path with a newline and a quote"
 	[[ ! -e pwned ]] || fail "a name was run as a command"
+}
+
+# A file name in a message: with a control character, as git prints it
+# (double quotes, C-style escapes), so that it cannot forge a line or a
+# terminal escape (audit SEC-007); any other name as it is.
+test_lib_quote_name() {
+	load_lib
+	local name
+	# shellcheck disable=SC1003  # the backslashes are meant literally
+	for name in plain.env 'a b.env' 'quote"d.env' 'back\slash.env' '"starts with a quote' \
+		"single'quote" $'caf\303\251.env' $'latin\351.env' '' ' '; do
+		sgf_quote_name "${name}"
+		assert_eq "${REPLY}" "${name}" "no control character: $(printf '%q' "${name}")"
+	done
+
+	sgf_quote_name $'new\nline.env'
+	assert_eq "${REPLY}" '"new\nline.env"' "a newline"
+	sgf_quote_name $'esc\033[31mred.env'
+	assert_eq "${REPLY}" '"esc\033[31mred.env"' "an ESC"
+	sgf_quote_name $'\a\b\t\n\v\f\r'
+	assert_eq "${REPLY}" '"\a\b\t\n\v\f\r"' "the escapes with a letter"
+	sgf_quote_name $'\001\002\016\037\177'
+	assert_eq "${REPLY}" '"\001\002\016\037\177"' "octal escapes"
+	sgf_quote_name $'tab\t"q" back\\slash \303\251'
+	assert_eq "${REPLY}" '"tab\t\"q\" back\\slash '$'\303\251''"' "a quote and a backslash next to a control character"
+	sgf_quote_name $'a\nb\'c' "'"
+	assert_eq "${REPLY}" "'a\\nb\\'c'" "with the quote ': the body of a \$'...' string"
+
+	# Every byte below 0x20 and 0x7f, between two letters: the form git
+	# prints, which sgf_unquote_path reads back.
+	local code byte
+	for code in 001 002 003 004 005 006 007 010 011 012 013 014 015 016 017 \
+		020 021 022 023 024 025 026 027 030 031 032 033 034 035 036 037 177; do
+		# shellcheck disable=SC2059  # the format is the escape itself
+		printf -v byte "\\${code}"
+		sgf_quote_name "a${byte}b"
+		# shellcheck disable=SC1003  # a backslash, then the escape
+		case "${REPLY}" in
+		'"a\'?*'b"') ;;
+		*) fail "byte ${code}: [${REPLY}]" ;;
+		esac
+		name="${REPLY}"
+		sgf_unquote_path "${name}" || fail "byte ${code}: sgf_unquote_path refuses [${name}]"
+		assert_eq "${REPLY}" "a${byte}b" "byte ${code}: read back"
+	done
 }
 
 # On Windows git prints an absolute path with a drive letter, C:/Users/...

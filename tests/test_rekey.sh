@@ -249,7 +249,8 @@ sops_blob_for_a() {
 
 # Names that git quotes in its text output, and names that look like
 # pathspec magic, an option or an index stage: each one is re-keyed under
-# its own name. Staged straight into the index.
+# its own name, and named as git prints it when it holds a control
+# character. Staged straight into the index.
 test_rekey_handles_awkward_names() {
 	new_repo repo
 	local names=(
@@ -289,7 +290,7 @@ test_rekey_handles_awkward_names() {
 	i=0
 	for name in "${names[@]}"; do
 		i=$((i + 1))
-		assert_contains "${OUT}" "re-keyed  ${name}"$'\n' "rekey.sh names [${name}]"
+		assert_contains "${OUT}" "re-keyed  $(shown_name "${name}")"$'\n' "rekey.sh names [${name}]"
 		assert_eq "$(git cat-file blob ":0:${name}" | decrypt_as_b)" "PW=${i}" "key B decrypts the staged blob of [${name}]"
 	done
 	skip_if_refused

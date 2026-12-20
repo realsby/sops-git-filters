@@ -45,6 +45,11 @@ set -euo pipefail
 
 # Byte-wise pattern matching, whatever the caller's locale is.
 export LC_ALL=C
+# echo prints its arguments as they are, also when the caller exported
+# xpg_echo in BASHOPTS: the messages carry file names with C-style
+# escapes (lib.sh, sgf_quote_name), which echo would turn back into
+# control characters.
+shopt -u xpg_echo
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ ! -r "${SCRIPT_DIR}/lib.sh" ]]; then
@@ -166,12 +171,15 @@ while IFS= read -r -d '' record; do
 	path="${record#*$'\t'}"
 	[[ "${path}" != "${previous_path}" ]] || continue
 	previous_path="${path}"
+	# The name as the messages print it (lib.sh).
+	sgf_quote_name "${path}"
+	shown="${REPLY}"
 
 	mode="${record%% *}"
 	sha="${record#* }"
 	sha="${sha%% *}"
 	if [[ -z "${sha}" ]]; then
-		echo "preflight: cannot read the index entry of ${path}." >&2
+		echo "preflight: cannot read the index entry of ${shown}." >&2
 		unreadable=$((unreadable + 1))
 		continue
 	fi
@@ -187,7 +195,7 @@ while IFS= read -r -d '' record; do
 		continue
 		;;
 	*)
-		echo "preflight: cannot read the stored version of ${path}." >&2
+		echo "preflight: cannot read the stored version of ${shown}." >&2
 		unreadable=$((unreadable + 1))
 		continue
 		;;
@@ -212,7 +220,7 @@ while IFS= read -r -d '' record; do
 	fi
 	failed=$((failed + 1))
 	{
-		echo "preflight: sops cannot decrypt ${path} (its message is above)."
+		echo "preflight: sops cannot decrypt ${shown} (its message is above)."
 		echo "  Are your keys or credentials available?"
 		# shellcheck disable=SC2046  # one word per key type
 		sgf_credential_hint "    " $(git -C "${TARGET_ROOT}" cat-file blob "${sha}" | sgf_doc_key_types)

@@ -34,6 +34,11 @@ set -euo pipefail
 
 # Byte-wise pattern matching, whatever the caller's locale is.
 export LC_ALL=C
+# echo prints its arguments as they are, also when the caller exported
+# xpg_echo in BASHOPTS: the messages carry file names with C-style
+# escapes (lib.sh, sgf_quote_name), which echo would turn back into
+# control characters.
+shopt -u xpg_echo
 
 # This script may be reached through a symlink
 # (.git/hooks/pre-commit -> ../../utilities/sops-git-filters/encryption-guard.sh).
@@ -77,7 +82,7 @@ INDEX_MODES=()
 INDEX_OIDS=()
 INDEX_PATHS=()
 check_entries() {
-	local i=0 line meta path status why managed=0
+	local i=0 line meta path shown status why managed=0
 	local unencrypted="" unreadable="" other_format=""
 
 	while IFS= read -r line; do
@@ -87,6 +92,10 @@ check_entries() {
 			return 2
 		fi
 		path="${REPLY}"
+		# In the report: a name with a control character as git prints it
+		# (lib.sh), so that it cannot forge a line or a terminal escape.
+		sgf_quote_name "${path}"
+		shown="${REPLY}"
 		INDEX_MODES[i]="${meta%% *}"
 		meta="${meta#* }"
 		INDEX_OIDS[i]="${meta%% *}"
@@ -106,16 +115,16 @@ check_entries() {
 			fi
 			case "${status}" in
 			0) ;;
-			2) unreadable="${unreadable}   - ${path}"$'\n' ;;
+			2) unreadable="${unreadable}   - ${shown}"$'\n' ;;
 			*)
 				# Encrypted, but in the format .sops-filter.conf does not
 				# name: a storage-format change that is not finished.
 				if sgf_blob_is_sops_doc "${OTHER_FORMAT}" "${INDEX_OIDS[i]}" "${PROJECT_ROOT}"; then
-					other_format="${other_format}   - ${path}"$'\n'
+					other_format="${other_format}   - ${shown}"$'\n'
 				else
 					# Why not: a line number or a key name, never a value.
 					why="$(sgf_blob_problem "${STORE_FORMAT}" "${INDEX_OIDS[i]}" "${PROJECT_ROOT}")"
-					unencrypted="${unencrypted}   - ${path}${why:+  (${why})}"$'\n'
+					unencrypted="${unencrypted}   - ${shown}${why:+  (${why})}"$'\n'
 				fi
 				;;
 			esac
