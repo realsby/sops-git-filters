@@ -414,6 +414,23 @@ test_allow_matching_rules() {
 	refused "kms ${KMS_ARN} ${KMS_ROLE}"
 }
 
+# The decision takes the lines of a document's key services apart with
+# bash alone. Read from a here-string, they would need a temporary file
+# (bash before 5.1), and bash skips a loop whose input it cannot make (a
+# full disk, no directory to write to): no line would be refused, and
+# sops would be started on any document.
+test_allow_the_decision_needs_no_temporary_file() {
+	load_lib
+	assert_not_contains "$(declare -f sgf_services_refused)" "<<<" "the body of sgf_services_refused"
+	# Several lines, with and without a newline at the end.
+	SGF_ALLOW="kms ${KMS_ARN}"
+	assert_eq "$(sgf_services_refused dotenv "$(key_lines kms)"$'\n'"$(key_lines hc_vault)"$'\n'"$(key_lines gcp_kms)" || true)" \
+		"$(service_line hc_vault)"$'\n'"$(service_line gcp_kms)" "the lines refused, of three"
+	assert_eq "$(sgf_services_refused dotenv "$(key_lines gcp_kms)"$'\n\n' || true)" "$(service_line gcp_kms)" "the line refused, of one"
+	is sgf_services_refused dotenv "$(key_lines kms)"$'\n'
+	SGF_ALLOW=""
+}
+
 # The list as git gives it: every value of the setting, from the config
 # of the clone and from the user's own. "any" switches the check off.
 test_allow_load_reads_the_setting() {

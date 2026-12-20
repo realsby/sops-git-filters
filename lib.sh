@@ -1614,10 +1614,21 @@ sgf_services_refused() {
 	local services line refused=""
 	[[ -z "${SGF_ALLOW_ANY}" ]] || return 0
 	services="$(sgf_services "$1" "$2")" || return 2
-	while IFS= read -r line; do
+	# The lines are taken apart by bash alone, not read from a here-string:
+	# bash keeps that in a temporary file (always before 5.1), and a loop
+	# whose input cannot be made (a full disk, no directory to write to)
+	# is skipped, as if the document named nothing: bash prints a line
+	# about the file, and goes on.
+	while [[ -n "${services}" ]]; do
+		line="${services%%$'\n'*}"
+		if [[ "${services}" == *$'\n'* ]]; then
+			services="${services#*$'\n'}"
+		else
+			services=""
+		fi
 		[[ -n "${line}" ]] || continue
 		sgf_service_allowed "${line}" || refused="${refused}${line}"$'\n'
-	done <<<"${services}"
+	done
 	[[ -n "${refused}" ]] || return 0
 	printf '%s' "${refused}"
 	return 1
