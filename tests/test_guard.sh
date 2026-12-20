@@ -781,6 +781,49 @@ test_guard_works_as_a_symlinked_hook() {
 	assert_contains "${OUT}" "COMMIT BLOCKED" "guard message"
 }
 
+# Git runs no pre-commit hook for a merge that needs no manual step. As
+# the pre-merge-commit hook too (README), the guard stops such a merge
+# when it brings a plaintext secret into a clone without the filters.
+# The merge commit is not made, and MERGE_HEAD stays, so the merge can
+# be aborted or fixed (audit SEC-004).
+test_guard_blocks_a_merge_as_the_pre_merge_commit_hook() {
+	local head
+	git_at_least 2.24 || skip "git $(git --version | awk '{print $3}') runs no pre-merge-commit hook (git 2.24 or later)"
+	unfiltered_repo
+	guard_hook pre-commit
+	guard_hook pre-merge-commit
+
+	# Committed where the guard did not run.
+	git checkout -q -b plaintext
+	printf 'PW=hunter2\n' >.env
+	git add .env
+	git commit -q --no-verify -m "plaintext secret"
+	git checkout -q main
+	git checkout -q -b docs
+	echo docs >README.txt
+	git add README.txt
+	git commit -q -m "docs"
+	git checkout -q main
+	echo notes >NOTES.txt
+	git add NOTES.txt
+	git commit -q -m "notes"
+	head="$(git rev-parse HEAD)"
+
+	run git merge --no-edit plaintext
+	assert_ne "${RC}" "0" "git merge exit status"
+	assert_contains "${OUT}" "COMMIT BLOCKED" "guard message"
+	assert_contains "${OUT}" "- .env" "guard names the file"
+	assert_eq "$(git rev-parse HEAD)" "${head}" "HEAD after the blocked merge"
+	git rev-parse -q --verify MERGE_HEAD >/dev/null || fail "MERGE_HEAD is gone after the blocked merge"
+	run git merge --abort
+	assert_eq "${RC}" "0" "git merge --abort exit status"
+
+	# A merge that brings no secret is committed.
+	run git merge --no-edit docs
+	assert_eq "${RC}" "0" "git merge exit status (no secret)"
+	git rev-parse -q --verify HEAD^2 >/dev/null || fail "no merge commit"
+}
+
 # After SOPS_STORE_FORMAT changes, the blobs are still encrypted, in the
 # old format. That is not plaintext, and the message must say so.
 test_guard_names_an_unfinished_format_change() {
