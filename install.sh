@@ -399,6 +399,28 @@ if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
 	fi
 	ALLOW_SEED=""
 	if [[ -n "${SEED_COMMIT}" ]]; then
+		# A line such as ".env -filter" in .git/info/attributes (or in
+		# core.attributesFile) counts in the index of that commit too:
+		# check-attr --cached reads those files. A secret it takes the
+		# filter off would be left out of the list, and stay left out. So
+		# such a line, or such a file that cannot be read, stops this
+		# script before anything is written (sgf_attribute_overrides,
+		# lib.sh; later runs report the lines with exit status 3).
+		seed_overrides_status=0
+		seed_overrides="$(sgf_attribute_overrides "${TARGET_ROOT}" install.sh)" || seed_overrides_status=$?
+		if [[ "${seed_overrides_status}" -ne 0 || -n "${seed_overrides}" ]]; then
+			if [[ -n "${seed_overrides}" ]]; then
+				echo "Error: these lines set the filter attribute, or a macro that can, in a file that no commit carries:" >&2
+				printf '%s\n' "${seed_overrides}" | sed 's/^/   /' >&2
+				echo "They can take secrets of ${SEED_FROM} off the first list of key services, which no later run adds to." >&2
+				echo "Remove them (what a path needs belongs in .gitattributes, in a commit)." >&2
+			else
+				echo "Error: an attributes file that git reads too could not be read (the message is above)," >&2
+				echo "so the first list of key services could leave out secrets of ${SEED_FROM}." >&2
+			fi
+			echo "No list of key services was written, and nothing was installed. Fix that and re-run this script." >&2
+			exit 1
+		fi
 		# A list that cannot be made must not look like "no key service is
 		# named", and a secret that cannot be read must not be left out of
 		# it: either would be written down for good, and no later run adds

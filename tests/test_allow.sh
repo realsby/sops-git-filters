@@ -961,6 +961,36 @@ test_allow_install_reads_the_first_list_from_the_default_branch() {
 	assert_contains "$(git cat-file blob :.env)" "${KMS_ARN}" "the .env of main names the KMS key"
 }
 
+# A line such as ".env -filter" in .git/info/attributes takes a secret of
+# the default branch off the files git marks, also in the index of that
+# commit. A first list made then would leave its key services out for
+# good, so none is written and nothing is installed. Without the line,
+# the next run writes the whole list.
+test_allow_install_writes_no_list_while_local_attributes_hide_a_secret() {
+	new_repo origin
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	set_list none "kms ${KMS_ARN}"
+	stored .env | with_kms_key "${KMS_ARN}" | commit_blob .env "re-keyed for a KMS key"
+	cd ..
+	fresh_clone origin clone
+	printf '.env -filter\n' >>.git/info/attributes
+	watching_sops
+	watched "${TOOL}/install.sh"
+	assert_eq "${RC}" "1" "install.sh exit status with the line"
+	assert_contains "${OUT}" "info/attributes:1: .env -filter"$'\n' "install.sh names the line"
+	assert_contains "${OUT}" "No list of key services was written, and nothing was installed." "install.sh says what it did not do"
+	assert_eq "$(the_list)" "" "the list with the line"
+	assert_eq "$(git config --local --get filter.sops.clean || true)" "" "the clean filter with the line"
+
+	: >.git/info/attributes
+	watched "${TOOL}/install.sh"
+	assert_eq "${RC}" "0" "install.sh exit status without the line"
+	assert_eq "$(the_list)" "kms ${KMS_ARN}" "the list without the line"
+	assert_eq "$(cat .env)" "A=1" ".env without the line"
+}
+
 # A first list that cannot be made whole is not written: no later run
 # adds to a list, so a key service left out would stay left out. A
 # secret of the default branch that git cannot read (a partial clone
