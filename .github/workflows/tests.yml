@@ -297,6 +297,7 @@ jobs:
         test_guard_names_plaintext_files_with_awkward_names
         test_guard_tells_intent_to_add_from_staged_under_awkward_names
         test_install_and_preflight_ignore_pathspec_settings_of_the_caller
+        test_install_keeps_the_group_of_the_working_copy
         test_names_awkward_file_names_round_trip
         test_names_with_control_characters_are_quoted_in_messages
         test_names_stay_quoted_when_the_caller_exports_xpg_echo
@@ -354,7 +355,9 @@ jobs:
               fi
               busybox | head -1
               # Not as root: one test needs a file that it cannot read.
+              # In a second group: one test gives a secret another group.
               adduser -D tester
+              addgroup tester users
               cp -R /src /home/tester/sgf
               chown -R tester /home/tester/sgf
               su tester -c "cd /home/tester/sgf && PATH=/tools:\${PATH} bash tests/run.sh"
@@ -403,7 +406,9 @@ jobs:
                 ;;
               esac
               # Not as root: one test needs a file that it cannot read.
+              # In a second group: one test gives a secret another group.
               adduser -D tester
+              addgroup tester users
               cp -R /src /home/tester/sgf
               chown -R tester /home/tester/sgf
               su tester -c "cd /home/tester/sgf && PATH=/tools:\${PATH} bash tests/run.sh"

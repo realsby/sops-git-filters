@@ -427,6 +427,11 @@ mode_of() {
 	stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"
 }
 
+# group_of <file> : the numeric group of <file> (GNU and BSD stat)
+group_of() {
+	stat -c %g "$1" 2>/dev/null || stat -f %g "$1"
+}
+
 # ── What the file system can hold ────
 # Git Bash on Windows (NTFS) keeps no Unix file modes, makes no symbolic
 # links (ln -s copies the target, or fails when there is none) and takes

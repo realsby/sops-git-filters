@@ -100,24 +100,28 @@
 # ║       too old, bad .sops-filter.conf, filter.sops.process set    ║
 # ║       outside .git/config). The repository is as it was, except  ║
 # ║       that one set up before gets filter.sops.required=true      ║
-# ║       back, which keeps git fail-closed. One exit 1 comes later: ║
+# ║       back, which keeps git fail-closed. Two exits 1 come later: ║
 # ║       when another git config file overrides the filter          ║
-# ║       settings. Then .git/config holds them already, and         ║
+# ║       settings, and when git cannot list the tracked files.      ║
+# ║       Then .git/config holds them already, and                   ║
 # ║       .git/sops-git-filters/ the scripts, but no hooks were      ║
-# ║       installed and no file was decrypted.                       ║
+# ║       installed and no file was decrypted (in the second case:   ║
+# ║       none that git did not list).                               ║
 # ║    3  filters and hooks are in place, but files need attention:  ║
 # ║       tracked in plaintext, still stored in the other storage    ║
 # ║       format, not decrypted because sops could not (keys or      ║
-# ║       credentials missing) or because the working copy is        ║
-# ║       reached through a symlink or a hard link, or holding NUL   ║
-# ║       bytes; or a local attributes file has a line that can      ║
-# ║       change which files are encrypted. See the lists printed at ║
-# ║       the end.                                                   ║
+# ║       credentials missing), because the working copy is reached  ║
+# ║       through a symlink or a hard link or could not be replaced, ║
+# ║       or holding NUL bytes; or harden-permissions.sh failed, so  ║
+# ║       the file modes may not be tightened; or a local attributes ║
+# ║       file has a line that can change which files are encrypted. ║
+# ║       See the lists printed at the end.                          ║
 # ║                                                                  ║
 # ║  Requires:                                                       ║
 # ║    - sops >= 3.12.1 on PATH                                      ║
 # ║    - .sops.yaml in the target repo root (creation rules / keys)  ║
-# ║    - .gitattributes with `filter=sops diff=sops` on target files ║
+# ║    - .gitattributes lines such as                                ║
+# ║      `.env filter=sops diff=sops merge=sops -text`               ║
 # ╚══════════════════════════════════════════════════════════════════╝
 
 set -euo pipefail
@@ -466,6 +470,38 @@ ATTRIBUTE_OVERRIDES="$(sgf_attribute_overrides "${TARGET_ROOT}" install.sh)" || 
 # plaintext, before the filter existed or from a clone without it.
 # Decrypting cannot work on those; they are collected and reported at
 # the end instead.
+#
+# The loop reads the list through a process substitution, whose exit
+# status is lost. A list git could not give (an index it cannot read)
+# looked like "no tracked files carry filter=sops yet": exit status 0,
+# and every secret stayed as it was, ciphertext or mode 0644. So the
+# list ends in one more record, "listed", only when git succeeded; no
+# index entry looks like that. Without it, this script stops after the
+# loop.
+LISTED=0
+NOT_REPLACED=""
+
+# group_of <file> : the numeric group of <file> (GNU and busybox stat,
+# then BSD stat, as harden-permissions.sh reads a mode)
+group_of() {
+	stat -c %g "$1" 2>/dev/null || stat -f %g "$1"
+}
+
+# take_group_of <file> <new file> : <new file> gets the group of <file>.
+# chgrp runs only when the two differ: a user may give a file only a
+# group of their own, and with one group there is nothing to change.
+take_group_of() {
+	local want have
+	want="$(group_of "$1")" && have="$(group_of "$2")" &&
+		[[ -n "${want}" && -n "${have}" ]] || return 1
+	[[ "${want}" == "${have}" ]] || chgrp "${want}" "$2"
+}
+
+# The new file that holds a plaintext until it takes its working copy's
+# place (see below). Removed when this script ends or is stopped before.
+PLAIN_TMP=""
+trap '[[ -z "${PLAIN_TMP}" ]] || rm -f -- "${PLAIN_TMP}"' EXIT
+trap 'exit 1' HUP INT TERM
 FOUND_ANY=0
 PLAINTEXT_IN_GIT=""
 OTHER_FORMAT_IN_GIT=""
@@ -475,6 +511,10 @@ HOLDS_NUL_BYTES=""
 THROUGH_A_LINK=""
 previous_path=""
 while IFS= read -r -d '' record; do
+	if [[ "${record}" == "listed" ]]; then
+		LISTED=1
+		continue
+	fi
 	# "<mode> <object id> <stage>" TAB <path> (lib.sh). An unmerged path
 	# is listed once per stage; its first entry stands for it.
 	path="${record#*$'\t'}"
@@ -584,7 +624,35 @@ while IFS= read -r -d '' record; do
 			HOLDS_NUL_BYTES="${HOLDS_NUL_BYTES}   - ${shown}"$'\n'
 			continue
 		fi
-		printf '%s' "${SGF_CONTENT}" >"${f}"
+		# The plaintext goes into a new file, which then takes the place
+		# of the working copy. Not into the working copy: that one has the
+		# umask's mode of the checkout (0644 on a default workstation), and
+		# a chmod would not stop a reader who opened it before. mktemp
+		# makes the new file with mode 0600, which holds where a directory
+		# has a default ACL too (a umask does not); 0700 for a file tracked
+		# as executable. It is made under the git directory (INSTALL_DIR,
+		# mode 0700), so that one left behind by a kill -9 is never staged.
+		# There it gets the group of the git directory, so it takes the
+		# group of the working copy before anything is written: the one
+		# its directory gives a new file (a setgid directory of a deploy
+		# group, say). SOPS_FILE_MODE=640 opens it to that group, and to
+		# no other. mv renames it over the working copy; on another file
+		# system it removes the working copy first and copies (POSIX),
+		# which gives a new file too. The hardening below then sets the
+		# final mode (SOPS_FILE_MODE). When a step fails (a directory you
+		# cannot write to, a group you are not in), the working copy stays
+		# as it was, and the file is listed at the end.
+		if ! PLAIN_TMP="$(mktemp "${INSTALL_DIR}/plaintext.XXXXXX")" ||
+			! take_group_of "${f}" "${PLAIN_TMP}" ||
+			! printf '%s' "${SGF_CONTENT}" >"${PLAIN_TMP}" ||
+			{ [[ "${index_mode}" == "100755" ]] && ! chmod u+x "${PLAIN_TMP}"; } ||
+			! mv -f -- "${PLAIN_TMP}" "${f}"; then
+			[[ -z "${PLAIN_TMP}" ]] || rm -f -- "${PLAIN_TMP}"
+			PLAIN_TMP=""
+			NOT_REPLACED="${NOT_REPLACED}   - ${shown}"$'\n'
+			continue
+		fi
+		PLAIN_TMP=""
 		# The write above bypassed git, so the index's cached stat still
 		# describes the ciphertext checkout, and git flags size deltas
 		# as "modified" without consulting filters. update-index re-runs
@@ -603,22 +671,34 @@ while IFS= read -r -d '' record; do
 			esac
 		done
 	fi
-done < <(sgf_ls_managed "${TARGET_ROOT}")
+done < <(sgf_ls_managed "${TARGET_ROOT}" && printf 'listed\0')
+
+if [[ "${LISTED}" -ne 1 ]]; then
+	echo "Error: git could not list the tracked files and their attributes (its message is above)." >&2
+	echo "The settings in .git/config and the scripts under ${INSTALL_DIR} are in place, but" >&2
+	echo "the files git did not list were not checked or decrypted, no file mode was tightened" >&2
+	echo "and no hooks were installed. Fix what git reports and re-run this script." >&2
+	exit 1
+fi
 
 if [[ "${FOUND_ANY}" -eq 0 && -z "${ATTRIBUTE_OVERRIDES}" ]]; then
 	echo "Note: no tracked files carry 'filter=sops' in .gitattributes yet." >&2
-	echo "Add lines like:  .env filter=sops diff=sops -text" >&2
+	echo "Add lines like:  .env filter=sops diff=sops merge=sops -text" >&2
 fi
 
 # ── Tighten permissions on the decrypted files ────
 # Git only round-trips the executable bit, so every smudge (including
 # the pass above) writes secrets with the caller's umask: 0644 on a
 # default workstation. Fix them now; the hooks below fix them later.
+# A failure counts for exit status 3: the files may still be readable by
+# group and others, and a setup script must notice.
+HARDENED=1
 if [[ -x "${HARDEN_SCRIPT}" ]]; then
-	"${HARDEN_SCRIPT}" --root "${TARGET_ROOT}" || true
+	"${HARDEN_SCRIPT}" --root "${TARGET_ROOT}" || HARDENED=0
 else
 	echo "⚠  ${HARDEN_SCRIPT} missing or not executable — SOPS-managed files" >&2
 	echo "   keep their umask permissions (usually 0644). Run install.sh again." >&2
+	HARDENED=0
 fi
 
 # ── Permission hooks ────
@@ -1014,6 +1094,44 @@ if [[ -n "${HOLDS_NUL_BYTES}" ]]; then
 		echo ""
 		echo " Store such a secret in a text form (base64, PEM, UTF-8), or take"
 		echo " filter=sops off its path and encrypt it with sops by hand."
+		echo "========================================================"
+	} >&2
+	ATTENTION=1
+fi
+
+# Decrypted fine, but the new file could not take the working copy's place.
+if [[ -n "${NOT_REPLACED}" ]]; then
+	{
+		echo ""
+		echo "========================================================"
+		echo " NOT DECRYPTED: FILE NOT REPLACED"
+		echo "========================================================"
+		echo ""
+		echo " The plaintext goes into a new file of mode 0600 that then takes"
+		echo " the place of the working copy, with its group. For these files"
+		echo " that failed (the message is above: a directory you cannot write"
+		echo " to, a group you are not in); their working copy still holds the"
+		echo " ciphertext git holds:"
+		echo ""
+		printf '%s' "${NOT_REPLACED}"
+		echo ""
+		echo " Fix what the message says and re-run this script."
+		echo "========================================================"
+	} >&2
+	ATTENTION=1
+fi
+
+# The modes of the decrypted files were not tightened.
+if [[ "${HARDENED}" -eq 0 ]]; then
+	{
+		echo ""
+		echo "========================================================"
+		echo " HARDENING OF FILE MODES FAILED"
+		echo "========================================================"
+		echo ""
+		echo " harden-permissions.sh failed or is missing (its message, or the"
+		echo " one about it, is above). SOPS-managed files may still be readable"
+		echo " by group and others. Fix what it reports and re-run this script."
 		echo "========================================================"
 	} >&2
 	ATTENTION=1
