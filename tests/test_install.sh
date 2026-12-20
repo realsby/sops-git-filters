@@ -400,6 +400,46 @@ test_install_writes_the_plaintext_into_a_new_file() {
 	assert_eq "$(find "$(installed_dir)" -name 'plaintext.*')" "" "new files left under the git directory"
 }
 
+# A secret in a directory whose files get a deploy group (a setgid
+# directory), with SOPS_FILE_MODE=640. The new file under the git
+# directory got the group of the git directory, mv kept it, and the
+# hardening opened it to that group: the deploy group lost access, and
+# another group could read the plaintext. It must take the group of the
+# working copy. Needs a second group of the user, besides the one a new
+# file under the git directory gets.
+test_install_keeps_the_group_of_the_working_copy() {
+	local base other="" gid
+	needs_file_modes
+	new_repo origin
+	printf 'SOPS_FILE_MODE=640\n' >.sops-filter.conf
+	mkdir deploy
+	printf 'A=1\n' >deploy/.env
+	git add .sops-filter.conf deploy/.env
+	git commit -q -m "a secret for the deploy group"
+	cd ..
+
+	fresh_clone origin clone
+	: >.git/probe
+	base="$(group_of .git/probe)"
+	rm -f .git/probe
+	for gid in $(id -G); do
+		if [[ "${gid}" != "${base}" ]]; then
+			other="${gid}"
+			break
+		fi
+	done
+	[[ -n "${other}" ]] || skip "the user is in one group only (id -G: $(id -G))"
+	chgrp "${other}" deploy deploy/.env
+	chmod g+s deploy
+	assert_eq "$(group_of deploy/.env)" "${other}" "test fixture: group of the working copy"
+
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "0" "install.sh exit status"
+	assert_eq "$(cat deploy/.env)" "A=1" "working copy"
+	assert_eq "$(group_of deploy/.env)" "${other}" "group of the decrypted file"
+	assert_mode deploy/.env "640" "mode of the decrypted file"
+}
+
 # The new file cannot take the place of the working copy (a directory
 # you cannot write to): the working copy keeps the ciphertext, the new
 # file is gone, and the file is listed. A stand-in mv refuses to move a

@@ -440,6 +440,22 @@ fi
 # loop.
 LISTED=0
 NOT_REPLACED=""
+
+# group_of <file> : the numeric group of <file> (GNU and busybox stat,
+# then BSD stat, as harden-permissions.sh reads a mode)
+group_of() {
+	stat -c %g "$1" 2>/dev/null || stat -f %g "$1"
+}
+
+# take_group_of <file> <new file> : <new file> gets the group of <file>.
+# chgrp runs only when the two differ: a user may give a file only a
+# group of their own, and with one group there is nothing to change.
+take_group_of() {
+	local want have
+	want="$(group_of "$1")" && have="$(group_of "$2")" &&
+		[[ -n "${want}" && -n "${have}" ]] || return 1
+	[[ "${want}" == "${have}" ]] || chgrp "${want}" "$2"
+}
 # The new file that holds a plaintext until it takes its working copy's
 # place (see below). Removed when this script ends or is stopped before.
 PLAIN_TMP=""
@@ -570,13 +586,18 @@ while IFS= read -r -d '' record; do
 		# has a default ACL too (a umask does not); 0700 for a file tracked
 		# as executable. It is made under the git directory (INSTALL_DIR,
 		# mode 0700), so that one left behind by a kill -9 is never staged.
-		# mv renames it over the working copy; on another file system it
-		# removes the working copy first and copies (POSIX), which gives a
-		# new file too. The hardening below then sets the final mode
-		# (SOPS_FILE_MODE). When a step fails (a directory you cannot
-		# write to), the working copy stays as it was, and the file is
-		# listed at the end.
+		# There it gets the group of the git directory, so it takes the
+		# group of the working copy before anything is written: the one
+		# its directory gives a new file (a setgid directory of a deploy
+		# group, say). SOPS_FILE_MODE=640 opens it to that group, and to
+		# no other. mv renames it over the working copy; on another file
+		# system it removes the working copy first and copies (POSIX),
+		# which gives a new file too. The hardening below then sets the
+		# final mode (SOPS_FILE_MODE). When a step fails (a directory you
+		# cannot write to, a group you are not in), the working copy stays
+		# as it was, and the file is listed at the end.
 		if ! PLAIN_TMP="$(mktemp "${INSTALL_DIR}/plaintext.XXXXXX")" ||
+			! take_group_of "${f}" "${PLAIN_TMP}" ||
 			! printf '%s' "${SGF_CONTENT}" >"${PLAIN_TMP}" ||
 			{ [[ "${index_mode}" == "100755" ]] && ! chmod u+x "${PLAIN_TMP}"; } ||
 			! mv -f -- "${PLAIN_TMP}" "${f}"; then
@@ -1084,9 +1105,10 @@ if [[ -n "${NOT_REPLACED}" ]]; then
 		echo "========================================================"
 		echo ""
 		echo " The plaintext goes into a new file of mode 0600 that then takes"
-		echo " the place of the working copy. For these files that failed (the"
-		echo " message is above: a directory you cannot write to, say); their"
-		echo " working copy still holds the ciphertext git holds:"
+		echo " the place of the working copy, with its group. For these files"
+		echo " that failed (the message is above: a directory you cannot write"
+		echo " to, a group you are not in); their working copy still holds the"
+		echo " ciphertext git holds:"
 		echo ""
 		printf '%s' "${NOT_REPLACED}"
 		echo ""
