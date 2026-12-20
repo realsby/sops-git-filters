@@ -212,7 +212,6 @@ Advisory for these three: [GHSA-phfx-8mr8-r3pq](https://github.com/realsby/sops-
 - A job checks out the tool with `core.autocrlf=true` and runs `install.sh` and the guard from it.
 - Time limits per job.
 - Dependabot proposes updates of the pinned actions, weekly.
-- Greptile reviews only when asked (`greptile.json`).
 
 ## v3.0.0 — 2026-11-24
 
