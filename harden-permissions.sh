@@ -31,6 +31,10 @@
 # ╚══════════════════════════════════════════════════════════════════╝
 
 set -euo pipefail
+# echo prints its arguments as they are, also when the caller exported
+# xpg_echo in BASHOPTS: a file name may hold a backslash and digits,
+# which echo would turn into a control character.
+shopt -u xpg_echo
 
 TARGET_ROOT=""
 QUIET=0
@@ -174,7 +178,11 @@ while IFS= read -r -d '' record; do
 		fi
 	else
 		failed=$((failed + 1))
-		echo "⚠  Could not chmod ${mode} ${path}" >&2
+		# A control character in the name is printed as "?": a newline
+		# would start a line of its own, an ESC a terminal escape. The
+		# other scripts print such a name as git does (sgf_quote_name);
+		# this one runs without lib.sh.
+		echo "⚠  Could not chmod ${mode} $(printf '%s' "${path}" | LC_ALL=C tr '[:cntrl:]' '?')" >&2
 	fi
 done < <(git -C "${TARGET_ROOT}" ls-files -s -z -- ':(attr:filter=sops)' && printf 'listed\0')
 

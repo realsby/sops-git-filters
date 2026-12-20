@@ -22,7 +22,7 @@ A branch `release/vX.Y.Z` from `main`, titled "Release vX.Y.Z", with three commi
 
 `tests/run.sh examples` fails when one of these copies names another version than `lib.sh`.
 
-Merge it with a merge commit when every check is green, Windows included, and the review is done (a comment `@greptileai` on the pull request asks for one).
+Merge it with a merge commit when every check is green, Windows included, and the review is done.
 
 ## 3. Tag and release
 

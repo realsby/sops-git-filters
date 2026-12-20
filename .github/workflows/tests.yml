@@ -302,6 +302,8 @@ jobs:
         test_names_with_control_characters_are_quoted_in_messages
         test_names_stay_quoted_when_the_caller_exports_xpg_echo
         test_allow_refusals_name_a_file_as_git_prints_it
+        test_harden_permissions_shows_a_control_character_as_a_question_mark
+        test_harden_permissions_names_stay_as_they_are_with_xpg_echo
         test_merge_a_checkout_sweeps_where_the_path_has_a_newline
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
