@@ -172,7 +172,9 @@ CHANGES_HEADER="The following changes will be made to the file's groups:"
 # first 24 and last 8 characters and its length. A control character in
 # a name, which only a hand-made document can hold, is printed as "?";
 # a newline there splits the name, and its pieces are read as lines of
-# their own. Nothing decides on these lines: they only show the keys.
+# their own: a piece that reads "+++ shamir_threshold: " and then
+# anything but a number is shown as a name. Nothing decides on these
+# lines: they only show the keys.
 key_changes() {
 	awk '
 	function shown(name,    n) {
@@ -182,8 +184,8 @@ key_changes() {
 		return name
 	}
 	/^Group [0-9]+$/ { group = $2 + 0; if (group > 1) groups = 1; next }
-	/^\+\+\+ shamir_threshold: / { now = substr($0, 23); next }
-	/^--- shamir_threshold: / { was = substr($0, 23); next }
+	/^\+\+\+ shamir_threshold: [0-9]+$/ { now = substr($0, 23); next }
+	/^--- shamir_threshold: [0-9]+$/ { was = substr($0, 23); next }
 	/^\+\+\+ / || /^--- / {
 		n++
 		what[n] = (substr($0, 1, 1) == "+") ? "added:  " : "removed:"

@@ -554,6 +554,26 @@ YAML
 	assert_contains "${OUT}" "differs  deploy.secret"$'\n'"          removed: $(shown_key "${AGE_PUB_B}") (key group 2)"$'\n'"          shamir_threshold: 1 (was 2)"$'\n' "rekey.sh --check output"
 }
 
+# A key name with a newline and then "+++ shamir_threshold: " is a name:
+# what follows is not a number, so it is printed as a name, with "?" for
+# the ESC, and not as the threshold, raw. Made by hand: a Vault key whose
+# name holds the newline and an escape sequence (doubled backslashes:
+# swap passes them through awk -v, which reads escapes).
+test_rekey_check_shows_a_threshold_in_a_key_name_as_a_name() {
+	new_repo repo
+	local vault oid
+	vault='"hc_vault": [{"vault_address": "https://vault.example.invalid", "engine_path": "transit", "key_name": "k\\n+++ shamir_threshold: \\u001b[2J", "created_at": "2026-01-01T00:00:00Z", "enc": "vault:v1:AAAA"}]'
+	oid="$(git cat-file blob "$(sops_blob_for_a 'A=1')" | swap '"age": [' "${vault}, \"age\": [" | git hash-object -w --stdin)"
+	git update-index --add --cacheinfo "100644,${oid},deploy.secret"
+	git commit -q -m "a secret for age and a Vault key with a newline in its name"
+
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status, the Vault key removed"
+	assert_contains "${OUT}" "          removed: https://vault.example.invalid/v1/transit/keys/k"$'\n'"          added:   shamir_threshold: ?[2J"$'\n' "rekey.sh --check output"
+	assert_not_contains "${OUT}" $'\033' "rekey.sh --check output"
+	assert_not_contains "${OUT}" "          shamir_threshold:" "rekey.sh --check output"
+}
+
 # Names that git quotes in its text output, and names that look like
 # pathspec magic, an option or an index stage: each one is re-keyed under
 # its own name, and named as git prints it when it holds a control
