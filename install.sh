@@ -503,29 +503,34 @@ if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
 			done <<<"${services}"
 		done <<<"${SEED_LISTING}"
 	fi
-	# Written whole or not at all: git config takes one value at a time,
-	# and half a list would be kept like a whole one.
+	# Written whole or not at all. git config takes one value at a time,
+	# and half a list would be kept like a whole one: after a value it
+	# could not write, and after a kill -9 or a power loss between two
+	# values. So the values go into a section of their own, which no
+	# script reads, and one rename of that section makes them the list
+	# (git writes its config to a lock file and renames that over it).
+	# What a killed run left in that section is removed first.
+	SEED_SECTION="sops-git-filters-first-list"
+	git_cfg --remove-section "${SEED_SECTION}" 2>/dev/null || true
 	seed_written=1
 	if [[ -z "${ALLOW_SEED}" ]]; then
-		git_cfg "${SGF_ALLOW_KEY}" none || seed_written=0
+		git_cfg "${SEED_SECTION}.allow" none || seed_written=0
 	else
 		while IFS= read -r service; do
 			[[ -n "${service}" ]] || continue
-			if ! git_cfg --add "${SGF_ALLOW_KEY}" "${service}"; then
+			if ! git_cfg --add "${SEED_SECTION}.allow" "${service}"; then
 				seed_written=0
 				break
 			fi
 		done <<<"${ALLOW_SEED}"
 	fi
+	if [[ "${seed_written}" -eq 1 ]]; then
+		git_cfg --rename-section "${SEED_SECTION}" "${SGF_ALLOW_KEY%.*}" || seed_written=0
+	fi
 	if [[ "${seed_written}" -eq 0 ]]; then
-		git_cfg --unset-all "${SGF_ALLOW_KEY}" 2>/dev/null || true
+		git_cfg --remove-section "${SEED_SECTION}" 2>/dev/null || true
 		echo "Error: cannot write ${SGF_ALLOW_KEY} into .git/config (git's message is above)." >&2
-		if [[ -n "$(git_cfg --get-all "${SGF_ALLOW_KEY}" 2>/dev/null || true)" ]]; then
-			echo "Part of the list is in .git/config and could not be taken back. Remove it before the" >&2
-			echo "next run, which would keep it:  git config --local --unset-all ${SGF_ALLOW_KEY}" >&2
-		else
-			echo "No list of key services was written." >&2
-		fi
+		echo "No list of key services was written." >&2
 		echo "Nothing was installed. Fix that and re-run this script." >&2
 		exit 1
 	fi

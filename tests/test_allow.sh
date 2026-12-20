@@ -995,7 +995,8 @@ test_allow_install_writes_no_list_while_local_attributes_hide_a_secret() {
 # adds to a list, so a key service left out would stay left out. A
 # secret of the default branch that git cannot read (a partial clone
 # without a connection, when the branch that is checked out has no such
-# file), and a list that git config could write only half of.
+# file), a list that git config could write only half of, and a run
+# killed between two values.
 test_allow_install_writes_no_list_it_could_not_finish() {
 	local missing
 	new_repo origin
@@ -1024,9 +1025,13 @@ missing:*" cat-file "*" ${SGF_MISSING} "*)
 	echo "fatal: unable to read ${SGF_MISSING} (a stand-in: the object is not here)" >&2
 	exit 128
 	;;
-half:*" config --local --add sops-git-filters.allow gcp_kms "*)
+half:*" config --local --add sops-git-filters-first-list.allow gcp_kms "*)
 	echo "error: could not lock config file .git/config (a stand-in)" >&2
 	exit 255
+	;;
+kill:*" config --local --add sops-git-filters-first-list.allow gcp_kms "*)
+	kill -9 "${PPID}"
+	exit 137
 	;;
 esac
 exec "${REAL}" "$@"
@@ -1048,12 +1053,22 @@ STUB
 	assert_contains "${OUT}" "Error: cannot write ${ALLOW_KEY} into .git/config" "install.sh message"
 	assert_contains "${OUT}" "No list of key services was written."$'\n'"Nothing was installed." "install.sh says what it did not do"
 	assert_eq "$(the_list)" "" "the list: the first value was taken back"
+	assert_eq "$(git config --local --get-all sops-git-filters-first-list.allow || true)" "" "the values written so far"
 	[[ ! -e "$(installed_dir)" ]] || fail "install.sh installed the copy with half a list"
+
+	# Killed between two values: the list is still not there, and the
+	# values written so far are not the list. The next run starts over.
+	run env SGF_STUB_MODE=kill PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
+	assert_ne "${RC}" "0" "install.sh exit status when it is killed"
+	assert_eq "$(the_list)" "" "the list after a kill"
+	assert_eq "$(git config --local --get-all sops-git-filters-first-list.allow || true)" "kms ${KMS_ARN}" "the values written before the kill"
+	[[ ! -e "$(installed_dir)" ]] || fail "install.sh installed the copy before the kill"
 
 	# With a git that works: the whole list.
 	run "${TOOL}/install.sh"
 	assert_eq "${RC}" "0" "install.sh exit status with a git that works"
 	assert_eq "$(the_list)" "kms ${KMS_ARN}"$'\n'"$(service_line gcp_kms)" "the list"
+	assert_eq "$(git config --local --get-all sops-git-filters-first-list.allow || true)" "" "what the killed run left"
 	assert_eq "$(cat .env)" "A=1" ".env was decrypted"
 }
 
