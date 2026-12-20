@@ -38,6 +38,11 @@ set -euo pipefail
 
 # Byte-wise pattern matching, whatever the caller's locale is.
 export LC_ALL=C
+# echo prints its arguments as they are, also when the caller exported
+# xpg_echo in BASHOPTS: the messages carry file names with C-style
+# escapes (lib.sh, sgf_quote_name), which echo would turn back into
+# control characters.
+shopt -u xpg_echo
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ ! -r "${SCRIPT_DIR}/lib.sh" ]]; then
@@ -57,6 +62,10 @@ if [[ $# -ne 2 ]]; then
 fi
 STORE_FORMAT="$1"
 FILENAME="$2"
+# The name as the messages print it: one with a control character as git
+# prints it (lib.sh), so that it cannot forge a line or a terminal escape.
+sgf_quote_name "${FILENAME}"
+SHOWN_NAME="${REPLY}"
 
 # The top of the working tree, and the git directory of this worktree
 # (for the sweep below), from one call to git: one line each. The "x"
@@ -79,7 +88,7 @@ else
 fi
 
 if ! command -v sops >/dev/null 2>&1; then
-	echo "ERROR: sops not found on PATH — cannot decrypt ${FILENAME}" >&2
+	echo "ERROR: sops not found on PATH — cannot decrypt ${SHOWN_NAME}" >&2
 	exit 1
 fi
 
@@ -97,12 +106,12 @@ OTHER_FORMAT="$(sgf_other_format "${STORE_FORMAT}")"
 # The PLAINTEXT never passes through a variable here: sops writes it
 # straight to git, byte for byte.
 if ! SGF_CAPTURED="$(sgf_cat_counting_nuls)" || ! sgf_split_counted; then
-	echo "ERROR: could not read the stored version of ${FILENAME} from git" >&2
+	echo "ERROR: could not read the stored version of ${SHOWN_NAME} from git" >&2
 	exit 1
 fi
 BLOB="${SGF_CONTENT}"
 if [[ "${SGF_NUL_COUNT}" != "0" ]]; then
-	echo "ERROR: the version of ${FILENAME} that git holds has NUL bytes: it is not a SOPS document." >&2
+	echo "ERROR: the version of ${SHOWN_NAME} that git holds has NUL bytes: it is not a SOPS document." >&2
 	exit 1
 fi
 
@@ -122,7 +131,7 @@ fi
 
 # ── sops could not decrypt: say what to do, then fail ────
 {
-	echo "sops smudge filter: cannot decrypt ${FILENAME} (sops' message is above)."
+	echo "sops smudge filter: cannot decrypt ${SHOWN_NAME} (sops' message is above)."
 	if sgf_is_sops_doc "${STORE_FORMAT}" "${BLOB}"; then
 		echo "  Are your keys or credentials available?"
 		# shellcheck disable=SC2046  # one word per key type

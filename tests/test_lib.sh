@@ -213,6 +213,82 @@ test_lib_json_document_check_is_linear() {
 	[[ "${SECONDS}" -lt 30 ]] || fail "checking a 2 MB document took ${SECONDS}s"
 }
 
+# The same for strings with escaped quotes (\"), which split() cuts into
+# pieces, and for long runs of backslashes before a quote. Put back
+# together one piece at a time, and counted with one substr() per
+# backslash, both took time that grows with the square of the length,
+# and the filter and the guard read such a file at every git status and
+# commit. Here: a document with 100,000 \" (200 KB), checked eight
+# times, and one with a run of 2,000,000 backslashes. With the old code
+# that took 21 s with gawk, 38 s with mawk, 104 s with the awk of macOS
+# and 262 s with busybox awk; now it takes 0.2 to 2.7 s. A document stays
+# at 100,000 pieces: on the macOS runners of GitHub, 2 MB of \" (a
+# million pieces) took 30 to 40 s, where a laptop with the same awk
+# version takes 1 s.
+test_lib_json_document_check_is_linear_with_escaped_quotes() {
+	load_lib
+	local quotes backslashes doc_quotes doc_backslashes i
+	quotes="$(awk 'BEGIN { for (i = 0; i < 100000; i++) printf "%s", "\\\"" }')"
+	backslashes="$(awk 'BEGIN { for (i = 0; i < 2000000; i++) printf "%s", "\\" }')"
+	assert_eq "${#quotes} ${#backslashes}" "200000 2000000" "100,000 \\\" and 2,000,000 backslashes"
+	doc_quotes="$(envelope "${quotes}")"
+	doc_backslashes="$(sops_doc '"encrypted_regex": "'"${backslashes}"'", "mac": "'"${ENC}"'", "version": "3.13.3"')"
+
+	SECONDS=0
+	for i in 1 2 3 4 5 6 7 8; do
+		is_not sgf_is_sops_doc json "${doc_quotes}"
+	done
+	is sgf_is_sops_doc json "${doc_backslashes}"
+	[[ "${SECONDS}" -lt 15 ]] || fail "checking 8 documents with 100,000 \\\" and one with 2,000,000 backslashes took ${SECONDS}s"
+}
+
+# A string with escaped quotes is put back together whole: it is the
+# same string, however many pieces it has and however many backslashes
+# stand before a quote (an odd number escapes it, an even one does not).
+# shellcheck disable=SC1003  # the backslashes are meant literally
+test_lib_json_document_escaped_quotes() {
+	load_lib
+	local good='"mac": "'"${ENC}"'", "version": "3.13.3"'
+	local ctx='"kms": [{"arn": "a", "enc": "e", "context": {'
+	local s
+
+	# a backslash before a quote, in a value sops leaves in clear
+	for s in 'a\"b' '\"' '\"\"' 'a\\' '\\' '\\\\' 'a\\\"b' '\\\"' '\\\"\\' 'a\\\\\"\\\\'; do
+		is sgf_is_sops_doc json "$(sops_doc '"encrypted_regex": "'"${s}"'", '"${good}")"
+	done
+	# an odd number of backslashes: the quote does not end the string
+	for s in 'a\' '\' 'a\\\' '\"\'; do
+		is_not sgf_is_sops_doc json "$(sops_doc '"encrypted_regex": "'"${s}"'", '"${good}")"
+	done
+	is_not sgf_is_sops_doc json $'{\n\t"data": "\\"\\"",\n\t"sops": {'"${good}"$'}\n}\n'
+	is_not sgf_is_sops_doc json '{"data": "'"${ENC}"'\"", "sops": {'"${good}"'}}'
+
+	# Keys of an encryption context are free text: two keys that differ
+	# after an escaped quote are two keys, one key twice is refused.
+	is sgf_is_sops_doc json "$(sops_doc "${ctx}"'"k\"1": "v", "k\"2": "v", "k\\": "v", "k": "v"}}], '"${good}")"
+	is_not sgf_is_sops_doc json "$(sops_doc "${ctx}"'"k\"1": "v", "k\"1": "v"}}], '"${good}")"
+	assert_eq "$(sops_doc "${ctx}"'"k\"1": "v", "k\"1": "v"}}], '"${good}" | sgf_doc_problem json)" \
+		"a key appears twice" "reason for a key twice"
+	# The name of a key comes out whole, as it stands in the document.
+	s='age1\"x\\\"y\\'
+	assert_eq "$(sops_doc '"age": [{"recipient": "'"${s}"'", "enc": "e"}], '"${good}" | sgf_doc_keys json)" \
+		$'1\tage '"${s}" "a recipient with escaped quotes"
+
+	# Long runs, of an odd and of an even length.
+	local quotes backslashes
+	quotes="$(awk 'BEGIN { for (i = 0; i < 100001; i++) printf "%s", "\\\"" }')"
+	backslashes="$(awk 'BEGIN { for (i = 0; i < 100001; i++) printf "%s", "\\" }')"
+	is sgf_is_sops_doc json "$(sops_doc '"encrypted_regex": "'"${quotes}"'", '"${good}")"
+	is sgf_is_sops_doc json "$(sops_doc '"encrypted_regex": "'"${backslashes}"'\", '"${good}")"    # 100,002
+	is sgf_is_sops_doc json "$(sops_doc '"encrypted_regex": "'"${backslashes}"'"", '"${good}")"    # 100,001 and \"
+	is_not sgf_is_sops_doc json "$(sops_doc '"encrypted_regex": "'"${backslashes}"'", '"${good}")"  # 100,001
+	assert_eq "$(envelope "${quotes}" | sgf_doc_problem json)" "\"data\" is not encrypted" "reason for 100,001 \\\" in data"
+	assert_eq "$(sops_doc '"age": [{"recipient": "'"${quotes}x${backslashes}\\"'", "enc": "e"}], '"${good}" | sgf_doc_keys json)" \
+		$'1\tage '"${quotes}x${backslashes}\\" "a recipient of 100,001 \\\", x and 100,002 backslashes, whole"
+	is sgf_is_sops_doc json "$(sops_doc "${ctx}"'"'"${quotes}"'": "v", "'"${quotes}"'\\": "v"}}], '"${good}")"
+	is_not sgf_is_sops_doc json "$(sops_doc "${ctx}"'"'"${quotes}"'": "v", "'"${quotes}"'": "v"}}], '"${good}")"
+}
+
 test_lib_dotenv_document() {
 	load_lib
 	local doc
@@ -298,7 +374,8 @@ test_lib_paste_path_and_pathspec() {
 	for p in "/r/a b'c.env" "/r/'" "/r/''" "/r/\\'" '/r/x\y' '/r/x\\' \
 		$'/r/.env.prod\n' $'/r/.env.prod\n\n' $'/r/a\nb.env' $'\n' \
 		'-rf' '/r/$(touch pwned)' '/r/`touch pwned`' '/r/$HOME' '/r/*?[x]' \
-		'/r/a&b' $'/r/\xff\'' ''; do
+		'/r/a&b' $'/r/\xff\'' '' \
+		$'/r/esc\033[31mred\'$(touch pwned)' $'/r/\001\177\t\r"\\' $'/r/x\\\n\'' $'/r/[a]\n'; do
 		x=""
 		eval "x=$(sgf_paste_path "${p}")"
 		assert_eq "${x}" "${p}" "sgf_paste_path, pasted back: $(printf '%q' "${p}")"
@@ -308,8 +385,59 @@ test_lib_paste_path_and_pathspec() {
 		*[\*\?\[\\]*) assert_eq "${x}" ":(literal)${p}" "sgf_paste_pathspec, pasted back: $(printf '%q' "${p}")" ;;
 		*) assert_eq "${x}" "${p}" "sgf_paste_pathspec, pasted back: $(printf '%q' "${p}")" ;;
 		esac
+		# A control character of the name is not printed as it is, but as
+		# an escape of a $'...' string (audit SEC-007).
+		case "$(sgf_paste_path "${p}")$(sgf_paste_pathspec "${p}")" in
+		*[[:cntrl:]]*) fail "a control character in the quoted path: $(printf '%q' "${p}")" ;;
+		esac
 	done
+	assert_eq "$(sgf_paste_path $'/r/a\nb\'c')" "\$'/r/a\\nb\\'c'" "a path with a newline and a quote"
 	[[ ! -e pwned ]] || fail "a name was run as a command"
+}
+
+# A file name in a message: with a control character, as git prints it
+# (double quotes, C-style escapes), so that it cannot forge a line or a
+# terminal escape (audit SEC-007); any other name as it is.
+test_lib_quote_name() {
+	load_lib
+	local name
+	# shellcheck disable=SC1003  # the backslashes are meant literally
+	for name in plain.env 'a b.env' 'quote"d.env' 'back\slash.env' '"starts with a quote' \
+		"single'quote" $'caf\303\251.env' $'latin\351.env' '' ' '; do
+		sgf_quote_name "${name}"
+		assert_eq "${REPLY}" "${name}" "no control character: $(printf '%q' "${name}")"
+	done
+
+	sgf_quote_name $'new\nline.env'
+	assert_eq "${REPLY}" '"new\nline.env"' "a newline"
+	sgf_quote_name $'esc\033[31mred.env'
+	assert_eq "${REPLY}" '"esc\033[31mred.env"' "an ESC"
+	sgf_quote_name $'\a\b\t\n\v\f\r'
+	assert_eq "${REPLY}" '"\a\b\t\n\v\f\r"' "the escapes with a letter"
+	sgf_quote_name $'\001\002\016\037\177'
+	assert_eq "${REPLY}" '"\001\002\016\037\177"' "octal escapes"
+	sgf_quote_name $'tab\t"q" back\\slash \303\251'
+	assert_eq "${REPLY}" '"tab\t\"q\" back\\slash '$'\303\251''"' "a quote and a backslash next to a control character"
+	sgf_quote_name $'a\nb\'c' "'"
+	assert_eq "${REPLY}" "'a\\nb\\'c'" "with the quote ': the body of a \$'...' string"
+
+	# Every byte below 0x20 and 0x7f, between two letters: the form git
+	# prints, which sgf_unquote_path reads back.
+	local code byte
+	for code in 001 002 003 004 005 006 007 010 011 012 013 014 015 016 017 \
+		020 021 022 023 024 025 026 027 030 031 032 033 034 035 036 037 177; do
+		# shellcheck disable=SC2059  # the format is the escape itself
+		printf -v byte "\\${code}"
+		sgf_quote_name "a${byte}b"
+		# shellcheck disable=SC1003  # a backslash, then the escape
+		case "${REPLY}" in
+		'"a\'?*'b"') ;;
+		*) fail "byte ${code}: [${REPLY}]" ;;
+		esac
+		name="${REPLY}"
+		sgf_unquote_path "${name}" || fail "byte ${code}: sgf_unquote_path refuses [${name}]"
+		assert_eq "${REPLY}" "a${byte}b" "byte ${code}: read back"
+	done
 }
 
 # On Windows git prints an absolute path with a drive letter, C:/Users/...
