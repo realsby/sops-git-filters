@@ -991,6 +991,41 @@ test_allow_install_writes_no_list_while_local_attributes_hide_a_secret() {
 	assert_eq "$(cat .env)" "A=1" ".env without the line"
 }
 
+# One first list at a time: while another run holds the lock (its
+# process is alive), install.sh writes nothing, installs nothing and
+# leaves that lock alone. Once that run is over, the lock is taken over.
+test_allow_install_writes_no_first_list_while_another_run_does() {
+	local lock pid
+	new_repo origin
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	set_list none "kms ${KMS_ARN}"
+	stored .env | with_kms_key "${KMS_ARN}" | commit_blob .env "re-keyed for a KMS key"
+	cd ..
+	fresh_clone origin clone
+	lock="$(git rev-parse --git-common-dir)/sops-git-filters-first-list.lock"
+	mkdir "${lock}"
+	printf '%s %s %s\n' "$$" "${HOSTNAME:-}" "${OSTYPE:-}" >"${lock}/pid"
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "1" "install.sh exit status while another run holds the lock"
+	assert_contains "${OUT}" "Error: another run of install.sh is writing the first list of key services of this clone" "install.sh message"
+	assert_contains "${OUT}" "No list of key services was written, and nothing was installed." "install.sh says what it did not do"
+	assert_eq "$(the_list)" "" "the list while another run holds the lock"
+	assert_eq "$(cat "${lock}/pid")" "$$ ${HOSTNAME:-} ${OSTYPE:-}" "the lock of the other run"
+	[[ ! -e "$(installed_dir)" ]] || fail "install.sh installed the copy while another run held the lock"
+
+	# The other run is over: its process is gone.
+	sh -c 'exit 0' &
+	pid=$!
+	wait "${pid}" || true
+	printf '%s %s %s\n' "${pid}" "${HOSTNAME:-}" "${OSTYPE:-}" >"${lock}/pid"
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "0" "install.sh exit status once the other run is over"
+	assert_eq "$(the_list)" "kms ${KMS_ARN}" "the list"
+	[[ ! -e "${lock}" ]] || fail "the lock is still there after the first list"
+}
+
 # A first list that cannot be made whole is not written: no later run
 # adds to a list, so a key service left out would stay left out. A
 # secret of the default branch that git cannot read (a partial clone
@@ -1069,6 +1104,8 @@ STUB
 	assert_eq "${RC}" "0" "install.sh exit status with a git that works"
 	assert_eq "$(the_list)" "kms ${KMS_ARN}"$'\n'"$(service_line gcp_kms)" "the list"
 	assert_eq "$(git config --local --get-all sops-git-filters-first-list.allow || true)" "" "what the killed run left"
+	[[ ! -e "$(git rev-parse --git-common-dir)/sops-git-filters-first-list.lock" ]] ||
+		fail "the lock of the killed run is still there"
 	assert_eq "$(cat .env)" "A=1" ".env was decrypted"
 }
 

@@ -385,7 +385,46 @@ fi
 # set a list anywhere has decided what is allowed. To start over:
 # git config --local --unset-all sops-git-filters.allow, then this
 # script.
+#
+# One first list at a time in a clone. Two runs at once (a setup script
+# that runs this in each worktree: they share the config) would write
+# into the same section, and one could make the other's half the list.
+# A directory under the common git directory is the lock: mkdir makes it
+# or fails, at once. A run that is going on keeps the other one out
+# (exit status 1, nothing written). One that was killed leaves it
+# behind, with its process id: the next run takes it over once that run
+# is over (sgf_left_behind, lib.sh). Under the lock, a list that a run
+# before wrote is kept like any other.
+SEED_LOCK="${GIT_COMMON_P}/sops-git-filters-first-list.lock"
+SEED_LOCK_HELD=0
+SEED_DIR=""
+seed_cleanup() {
+	[[ -z "${SEED_DIR}" ]] || rm -rf -- "${SEED_DIR}"
+	[[ "${SEED_LOCK_HELD}" -eq 0 ]] || rm -rf -- "${SEED_LOCK}"
+}
+SEED_NEEDED=0
 if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
+	if ! mkdir -- "${SEED_LOCK}" 2>/dev/null &&
+		! { sgf_left_behind "${SEED_LOCK}" 10 && rm -rf -- "${SEED_LOCK}" && mkdir -- "${SEED_LOCK}" 2>/dev/null; }; then
+		echo "Error: another run of install.sh is writing the first list of key services of this clone" >&2
+		echo "(the directory ${SEED_LOCK} is there). Wait for it to end, then re-run this script." >&2
+		echo "If no such run is going on, remove that directory first." >&2
+		echo "No list of key services was written, and nothing was installed." >&2
+		exit 1
+	fi
+	SEED_LOCK_HELD=1
+	trap seed_cleanup EXIT
+	trap 'exit 1' HUP INT TERM
+	sgf_work_dir_owner >"${SEED_LOCK}/pid" || true
+	if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
+		SEED_NEEDED=1
+	else
+		seed_cleanup
+		SEED_LOCK_HELD=0
+		trap - EXIT HUP INT TERM
+	fi
+fi
+if [[ "${SEED_NEEDED}" -eq 1 ]]; then
 	SEED_COMMIT=""
 	SEED_FROM=""
 	if SEED_COMMIT="$(git -C "${TARGET_ROOT}" rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}' 2>/dev/null)"; then
@@ -432,8 +471,6 @@ if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
 			echo "No list of key services was written, and nothing was installed. Fix that and re-run this script." >&2
 			exit 1
 		fi
-		trap 'rm -rf -- "${SEED_DIR}"' EXIT
-		trap 'exit 1' HUP INT TERM
 		if ! SEED_LISTING="$(
 			export GIT_INDEX_FILE="${SEED_DIR}/index"
 			git -C "${TARGET_ROOT}" -c core.splitIndex=false read-tree "${SEED_COMMIT}" &&
@@ -444,7 +481,7 @@ if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
 			exit 1
 		fi
 		rm -rf -- "${SEED_DIR}"
-		trap - EXIT HUP INT TERM
+		SEED_DIR=""
 		# seed_unreadable : a secret of that commit that git cannot hand
 		# over. In a partial clone git fetches a blob when it is asked for
 		# one, and the default branch can hold a secret that the branch
@@ -549,6 +586,9 @@ if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
 		printf '%s' "${ALLOW_SEED}" | sed 's/^/    /'
 	fi
 	echo "  sops is not started on a file that names another key service. README, \"Allowed key services\"."
+	seed_cleanup
+	SEED_LOCK_HELD=0
+	trap - EXIT HUP INT TERM
 fi
 sgf_allow_load "${TARGET_ROOT}"
 
