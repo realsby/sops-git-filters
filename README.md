@@ -1,7 +1,5 @@
 # sops-git-filters
 
-[![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
-
 Git clean/smudge filters that encrypt your secrets with [SOPS](https://github.com/getsops/sops), in the style of git-crypt.
 
 Files you list in `.gitattributes` are plaintext in your working tree and SOPS-encrypted in git. You edit `.env` as usual, git stores ciphertext, and `git diff` still shows readable changes.
@@ -817,14 +815,6 @@ Three more jobs run the suite where the scripts meet other tools, also with both
 - **git 2.18**, the oldest git the scripts support: the git package of Alpine 3.8, with bash 4.4 and busybox 1.28. The job checks the version. The tests of what needs a newer git skip themselves (see [Requirements](#requirements)), and so do the hook tests that commit through `prek`, which from 0.5.4 on runs `git diff --no-relative` (git 2.28).
 
 In the Windows, Alpine and git 2.18 jobs `SGF_ALLOW_SKIP` names the tests that may skip there, one by one: any other test that skips itself still fails the job.
-
-## Code review by Greptile
-
-Greptile reviews a pull request only when it is asked: write a comment on the pull request
-that says `@greptileai` (a focus may follow, for example "`@greptileai` check the migration").
-It does not review by itself: `greptile.json` sets `"autoReview": []`, and a repository's file
-wins over the setting in Greptile's dashboard. Ask for a review when a pull request is big,
-complex or critical; a small one does not need it.
 
 ## License
 
