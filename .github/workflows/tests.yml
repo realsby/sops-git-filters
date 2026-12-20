@@ -73,7 +73,7 @@ jobs:
       SOPS_VERSION: ${{ matrix.sops }}
       SGF_AGE_KEYS: ${{ matrix.keys }}
       # A test that skips itself fails the job here: nothing may go
-      # untested without anyone noticing. The two tests that drive a hook
+      # untested without anyone noticing. The tests that drive a hook
       # framework use the prek that the next step downloads.
       SGF_NO_SKIP: "1"
       SGF_HOOK_RUNNER: prek
@@ -423,11 +423,12 @@ jobs:
           # The tests of what needs a newer git skip themselves, and may
           # here. attr.tree came with git 2.42, `git sparse-checkout add`
           # with 2.26, the post-commit hook after cherry-pick and revert
-          # with 2.25. A merge through the merge driver needs the ort
-          # strategy: the default of merge, rebase and cherry-pick since
-          # 2.34, of stash pop since 2.37 (README, Requirements). prek runs
-          # `git diff --no-relative` from 0.5.4 on, an option of git 2.28:
-          # the hook tests that commit through it skip themselves too. The
+          # with 2.25, the pre-merge-commit hook with 2.24. A merge
+          # through the merge driver needs the ort strategy: the default
+          # of merge, rebase and cherry-pick since 2.34, of stash pop
+          # since 2.37 (README, Requirements). prek runs `git diff
+          # --no-relative` from 0.5.4 on, an option of git 2.28: the hook
+          # tests that commit through it skip themselves too. The
           # container has no python for the fake Vault of one rekey test.
           ALLOW_SKIP: >-
             test_guard_names_attr_tree_when_plaintext_is_staged
@@ -448,4 +449,7 @@ jobs:
             test_precommit_stash_keeps_unstaged_edits_of_a_secret
             test_precommit_guard_blocks_plaintext_in_a_clone_without_filters
             test_precommit_guard_from_the_manifest_of_a_hook_repository
+            test_guard_blocks_a_merge_as_the_pre_merge_commit_hook
+            test_precommit_guard_blocks_a_merge_in_a_clone_without_filters
+            test_precommit_guard_from_the_manifest_blocks_a_merge
             test_rekey_check_sends_nothing_to_a_key_service

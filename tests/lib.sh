@@ -495,17 +495,18 @@ needs_symlinks() {
 	symlinks_work || skip "this system makes no symbolic links (ln -s)"
 }
 
-# guard_hook : encryption-guard.sh as the pre-commit hook of the
-# repository at hand: a symlink, as the README says. Where ln -s makes
-# none (Git Bash on Windows), a hook that runs it, as the README says
-# for Windows.
+# guard_hook [<hook>] : encryption-guard.sh as the pre-commit hook (or
+# the hook named) of the repository at hand: a symlink, as the README
+# says. Where ln -s makes none (Git Bash on Windows), a hook that runs
+# it, as the README says for Windows.
 guard_hook() {
+	local hook=".git/hooks/${1:-pre-commit}"
 	mkdir -p .git/hooks
 	if symlinks_work; then
-		ln -s "../../${TOOL}/encryption-guard.sh" .git/hooks/pre-commit
+		ln -s "../../${TOOL}/encryption-guard.sh" "${hook}"
 	else
-		printf '#!/bin/sh\nexec %s/encryption-guard.sh\n' "${TOOL}" >.git/hooks/pre-commit
-		chmod +x .git/hooks/pre-commit
+		printf '#!/bin/sh\nexec %s/encryption-guard.sh\n' "${TOOL}" >"${hook}"
+		chmod +x "${hook}"
 	fi
 }
 
