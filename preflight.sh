@@ -30,9 +30,10 @@
 # ║  Usage:                                                          ║
 # ║    preflight.sh [--quiet]                                        ║
 # ║                                                                  ║
-# ║    --quiet   print nothing when decryption works; the warning    ║
+# ║    --quiet   print nothing when decryption works; the warnings   ║
 # ║              about managed files that are not SOPS documents     ║
-# ║              (they were not checked) still goes to stderr        ║
+# ║              (they were not checked) and about attribute lines   ║
+# ║              that no commit carries still go to stderr           ║
 # ║                                                                  ║
 # ║  Exit status:                                                    ║
 # ║    0  decryption works (or no SOPS-managed file is tracked)      ║
@@ -226,6 +227,23 @@ while IFS= read -r -d '' record; do
 		sgf_credential_hint "    " $(git -C "${TARGET_ROOT}" cat-file blob "${sha}" | sgf_doc_key_types)
 	} >&2
 done < <(sgf_ls_managed "${TARGET_ROOT}")
+
+# ── Attribute lines that no commit carries ────
+# A line such as ".env -filter" in .git/info/attributes takes the filter
+# off a path (sgf_attribute_overrides, lib.sh). Git then runs no smudge
+# filter there, so a checkout of that path cannot stop half-way, which
+# is what this script answers: its exit status stays. But `git add`
+# stages that file in plaintext, and the walk above did not see it. A
+# warning, which --quiet does not hide, as below. A file that cannot be
+# read gets its own line from lib.sh.
+if overrides="$(sgf_attribute_overrides "${TARGET_ROOT}" preflight)" && [[ -n "${overrides}" ]]; then
+	{
+		echo "preflight: these lines in a file that no commit carries can change which files are encrypted:"
+		printf '%s\n' "${overrides}" | sed 's/^/  /'
+		echo "  git add obeys them and may stage a secret in plaintext, and this check does not"
+		echo "  see a file they take the filter off. Remove them (README, \"The pre-commit guard\")."
+	} >&2
+fi
 
 if [[ "${failed}" -ne 0 ]]; then
 	{
