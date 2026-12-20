@@ -75,16 +75,16 @@ test_examples_gitattributes_end_to_end() {
 }
 
 # The release that lib.sh names is the one the examples name: the tag in
-# the README's update steps and pre-commit example, the rev of the
-# manifest's example, and the newest heading of CHANGELOG.md (below
-# "## Unreleased", if there is one). A copy that a release missed sends
-# users to the tag before it.
+# the README's update steps, pre-commit example and two examples of the
+# guard in CI, the rev of the manifest's example, and the newest heading
+# of CHANGELOG.md (below "## Unreleased", if there is one). A copy that a
+# release missed sends users to the tag before it.
 test_examples_name_the_version_of_lib_sh() {
 	local version check file prefix tags changelog heading
 	version="$(sed -n 's/^SGF_VERSION="\(.*\)"$/\1/p' "${SGF_TOOL_DIR}/lib.sh")"
 	[[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "SGF_VERSION in lib.sh: [${version}]"
 
-	for check in "README.md:checkout " "README.md:sops-git-filters " "README.md:rev: " ".pre-commit-hooks.yaml:rev: "; do
+	for check in "README.md:checkout " "README.md:verify-tag " "README.md:sops-git-filters " "README.md:rev: " "README.md:sops-git-filters@" "README.md:--branch " ".pre-commit-hooks.yaml:rev: "; do
 		file="${check%%:*}"
 		prefix="${check#*:}"
 		# The whole word after the prefix: v4.0.1-rc1 is another tag.

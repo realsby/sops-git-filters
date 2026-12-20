@@ -17,7 +17,7 @@ The version follows what users meet:
 A branch `release/vX.Y.Z` from `main`, titled "Release vX.Y.Z", with three commits:
 
 1. `lib: version X.Y.Z`: `SGF_VERSION` in `lib.sh`.
-2. `README, pre-commit manifest: examples name vX.Y.Z`: the tag in the README's update steps (installation option A) and in its pre-commit example (option C), and the `rev:` of the example at the top of `.pre-commit-hooks.yaml`.
+2. `README, pre-commit manifest: examples name vX.Y.Z`: the tag in the README's update steps (installation option A), in its pre-commit example (option C), in "Checking a release tag" and, from v4.1.0 on, in its two examples of the guard in CI (`realsby/sops-git-filters@vX.Y.Z`, `git clone --branch vX.Y.Z`), and the `rev:` of the example at the top of `.pre-commit-hooks.yaml`.
 3. `CHANGELOG: vX.Y.Z is released on YYYY-MM-DD`: `## Unreleased` becomes `## vX.Y.Z — YYYY-MM-DD`. Below it go the link `[All changes since vA.B.C](https://github.com/realsby/sops-git-filters/compare/vA.B.C...vX.Y.Z)` and a few words on who should update. Every update needs `install.sh` again in every clone: say so.
 
 `tests/run.sh examples` fails when one of these copies names another version than `lib.sh`.
@@ -54,5 +54,6 @@ gh release create "${version}" --verify-tag --title "${version}" --notes-file no
 
 ## Also
 
+- **The action is a public interface.** Workflows of other repositories run `action.yml` by the name of this repository. Its input (`working-directory`) and what a failed step means (the guard blocked, or could not finish its check) stay the same within a major version; a new input needs a default that keeps the old behaviour.
 - **A security fix** goes under `### Security` in the CHANGELOG and gets a GitHub security advisory (Security, Advisories) that names the affected and the fixed versions, as `SECURITY.md` promises. Publish it together with the release.
 - **Job names are required checks.** The required status checks of `main` (the ruleset "main") list job names of `.github/workflows/tests.yml`, and these names hold the runner image, the `sops` version and the Alpine version, for example `tests (macos-15, sops 3.13.3, pq)` or `tests (Alpine 3.24, busybox awk, classic)`. When a pull request changes one of them, put the new names on the list and take the old ones off before it is merged. A check on the list that no job reports any more holds back every pull request; a job whose new name is not on the list can fail without holding back anything.

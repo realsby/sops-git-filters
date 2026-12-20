@@ -276,6 +276,60 @@ test_guard_blocks_plaintext_tracked_earlier() {
 	assert_contains "${OUT}" "- .env" "guard names the file"
 }
 
+# sops writes the keys of one key group in the lists of its metadata and
+# those of several in key_groups, never both. Given both, it reads the
+# lists only: key B, named in key_groups next to key A in the list, is
+# hidden from sops and from a re-key, yet can unwrap the data key. The
+# guard blocks such a blob, committed earlier, in either format. It names
+# it as a SOPS document, whose repair starts with a decrypt: a plaintext
+# file next to it is not named so.
+test_guard_blocks_keys_in_key_groups_and_outside_it() {
+	unfiltered_repo
+	printf 'x\n' | sops encrypt --input-type binary --output-type json --filename-override any.secret >../real.json
+	hide_a_key json "${AGE_PUB_B}" <../real.json >key.secret
+	assert_contains "$(cat key.secret)" '"key_groups": [{"age"' "test fixture: key_groups next to the list"
+	printf 'PW=hunter2\n' >plain.secret
+	git add key.secret plain.secret
+	git commit -q -m "a key in key_groups"
+	echo docs >README.txt
+	git add README.txt
+	run "${TOOL}/encryption-guard.sh"
+	assert_ne "${RC}" "0" "guard exit status (json)"
+	assert_contains "${OUT}" '- key.secret  (keys both in "key_groups" and outside it; a SOPS document in the json format)' "guard names the file and the cause (json)"
+	assert_contains "${OUT}" '- plain.secret  (it does not start with { and "data")'$'\n' "guard names the plaintext file (json)"
+	assert_contains "${OUT}" "decrypt it in place first:"$'\n'"        sops decrypt --in-place --input-type json --output-type binary <file>" "the repair (json)"
+	assert_not_contains "${OUT}" "--input-type dotenv" "the repair (json)"
+	git rm -q --cached plain.secret
+	cp ../real.json key.secret
+	git add key.secret
+	run "${TOOL}/encryption-guard.sh"
+	assert_eq "${RC}" "0" "guard exit status for the document sops wrote (json)"
+	cd ..
+
+	mkdir dotenv && cd dotenv || exit 1
+	unfiltered_repo dotenv
+	write_sops_yaml "${AGE_PUB_B}"
+	printf 'PW=hunter2\n' | sops encrypt --input-type dotenv --output-type dotenv --filename-override any.env >../real.env
+	assert_contains "$(cat ../real.env)" "sops_age__list_1__map_recipient=" "test fixture: two keys in the list"
+	sed 's/^sops_age__list_1__map_/sops_key_groups__list_0__map_age__list_0__map_/' ../real.env >.env
+	run env SOPS_AGE_KEY_FILE="${AGE_KEY_B}" sops decrypt --input-type dotenv --output-type dotenv .env
+	assert_ne "${RC}" "0" "test fixture: sops does not read the key in key_groups"
+	git add .env
+	git commit -q -m "a key in key_groups"
+	echo docs >README.txt
+	git add README.txt
+	run "${TOOL}/encryption-guard.sh"
+	assert_ne "${RC}" "0" "guard exit status (dotenv)"
+	assert_contains "${OUT}" "keys both in key_groups and outside it; a SOPS document in the dotenv format)" "guard names the cause (dotenv)"
+	assert_contains "${OUT}" "- .env  (line " "guard names the file (dotenv)"
+	assert_contains "${OUT}" "sops decrypt --in-place --input-type dotenv --output-type dotenv <file>" "the repair (dotenv)"
+	assert_not_contains "${OUT}" "hunter2" "guard output (dotenv)"
+	cp ../real.env .env
+	git add .env
+	run "${TOOL}/encryption-guard.sh"
+	assert_eq "${RC}" "0" "guard exit status for the document sops wrote (dotenv)"
+}
+
 # The commit carries the .gitattributes of the index. A local edit that
 # takes filter=sops off a path, and is not staged, also keeps `git add`
 # from running the filter: the guard must not take its cue from that
@@ -488,9 +542,12 @@ test_guard_is_fast_with_many_tracked_files() {
 }
 
 # Names that need quoting in git's text output, or that look like
-# pathspec magic or an index stage. Each one must be found and named
-# byte for byte, and nothing else. Staged straight into the index, so
-# names a file system refuses can be tested too.
+# pathspec magic or an index stage. Each one must be found and named, and
+# nothing else: byte for byte, or, with a control character in it, as
+# git prints it (double quotes, C-style escapes), so that the name cannot
+# forge a line of the report or a terminal escape (audit SEC-007).
+# Staged straight into the index, so names a file system refuses can be
+# tested too.
 test_guard_names_plaintext_files_with_awkward_names() {
 	unfiltered_repo
 	local names=(
@@ -536,12 +593,23 @@ test_guard_names_plaintext_files_with_awkward_names() {
 	run "${TOOL}/encryption-guard.sh"
 	assert_ne "${RC}" "0" "guard exit status"
 	for name in "${names[@]}"; do
-		assert_contains "${OUT}" $'\n'"   - ${name}  (" "guard names [${name}]"
+		assert_contains "${OUT}" $'\n'"   - $(shown_name "${name}")  (" "guard names [${name}]"
 	done
+	# Two of them as git prints them, written out.
+	case " ${names[*]} " in
+	*$'new\nline.secret'*) assert_contains "${OUT}" $'\n''   - "new\nline.secret"  (' "guard names the file with a newline" ;;
+	esac
+	case " ${names[*]} " in
+	*$'esc\033[31mred.secret'*) assert_contains "${OUT}" $'\n''   - "esc\033[31mred.secret"  (' "guard names the file with an ESC" ;;
+	esac
+	# Not one control character but the line ends: no ESC, and a newline
+	# in a name does not start a line.
+	[[ "${OUT//$'\n'/}" != *[[:cntrl:]]* ]] || fail "a control character in the guard output"
 	assert_not_contains "${OUT}" "plain.txt" "guard output"
 	assert_not_contains "${OUT}" $'caf\303\251.txt' "guard output"
 	assert_not_contains "${OUT}" "hunter" "guard output"
 	assert_eq "$(printf '%s\n' "${OUT}" | grep -c '^   - ')" "${#names[@]}" "lines that name a file"
+	assert_eq "$(printf '%s\n' "${OUT}" | grep -c '^line.secret')" "0" "a line that starts in a name"
 	skip_if_refused
 }
 
@@ -583,7 +651,7 @@ test_guard_checks_every_stage_of_an_unmerged_path() {
 			assert_eq "$(git ls-files -u | wc -l | tr -d ' ')" "${entries}" "test fixture: unmerged entries"
 			run "${TOOL}/encryption-guard.sh"
 			assert_ne "${RC}" "0" "guard exit status with plaintext in stage ${stage} of [${name}]"
-			assert_contains "${OUT}" $'\n'"   - ${name}  (" "guard names [${name}] (stage ${stage})"
+			assert_contains "${OUT}" $'\n'"   - $(shown_name "${name}")  (" "guard names [${name}] (stage ${stage})"
 			set_stage "${name}" "${stage}" "$(sops_blob "stage ${stage}")"
 		done
 	done
@@ -607,8 +675,8 @@ test_guard_tells_intent_to_add_from_staged_under_awkward_names() {
 	git add -- "${staged}"
 	run "${TOOL}/encryption-guard.sh"
 	assert_ne "${RC}" "0" "guard exit status with a staged empty file"
-	assert_contains "${OUT}" "- ${staged}" "guard names the staged file"
-	assert_not_contains "${OUT}" "- ${ita}" "guard output"
+	assert_contains "${OUT}" "- $(shown_name "${staged}")" "guard names the staged file"
+	assert_not_contains "${OUT}" "- $(shown_name "${ita}")" "guard output"
 }
 
 # If the guard cannot list the index it must not wave the commit through.
@@ -711,6 +779,49 @@ test_guard_works_as_a_symlinked_hook() {
 	run git commit -q -m "plaintext secret"
 	assert_ne "${RC}" "0" "commit with a plaintext secret"
 	assert_contains "${OUT}" "COMMIT BLOCKED" "guard message"
+}
+
+# Git runs no pre-commit hook for a merge that needs no manual step. As
+# the pre-merge-commit hook too (README), the guard stops such a merge
+# when it brings a plaintext secret into a clone without the filters.
+# The merge commit is not made, and MERGE_HEAD stays, so the merge can
+# be aborted or fixed (audit SEC-004).
+test_guard_blocks_a_merge_as_the_pre_merge_commit_hook() {
+	local head
+	git_at_least 2.24 || skip "git $(git --version | awk '{print $3}') runs no pre-merge-commit hook (git 2.24 or later)"
+	unfiltered_repo
+	guard_hook pre-commit
+	guard_hook pre-merge-commit
+
+	# Committed where the guard did not run.
+	git checkout -q -b plaintext
+	printf 'PW=hunter2\n' >.env
+	git add .env
+	git commit -q --no-verify -m "plaintext secret"
+	git checkout -q main
+	git checkout -q -b docs
+	echo docs >README.txt
+	git add README.txt
+	git commit -q -m "docs"
+	git checkout -q main
+	echo notes >NOTES.txt
+	git add NOTES.txt
+	git commit -q -m "notes"
+	head="$(git rev-parse HEAD)"
+
+	run git merge --no-edit plaintext
+	assert_ne "${RC}" "0" "git merge exit status"
+	assert_contains "${OUT}" "COMMIT BLOCKED" "guard message"
+	assert_contains "${OUT}" "- .env" "guard names the file"
+	assert_eq "$(git rev-parse HEAD)" "${head}" "HEAD after the blocked merge"
+	git rev-parse -q --verify MERGE_HEAD >/dev/null || fail "MERGE_HEAD is gone after the blocked merge"
+	run git merge --abort
+	assert_eq "${RC}" "0" "git merge --abort exit status"
+
+	# A merge that brings no secret is committed.
+	run git merge --no-edit docs
+	assert_eq "${RC}" "0" "git merge exit status (no secret)"
+	git rev-parse -q --verify HEAD^2 >/dev/null || fail "no merge commit"
 }
 
 # After SOPS_STORE_FORMAT changes, the blobs are still encrypted, in the

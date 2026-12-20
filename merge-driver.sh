@@ -19,7 +19,7 @@
 # ║                                                                  ║
 # ║  Turn it on per path in .gitattributes:                          ║
 # ║                                                                  ║
-# ║    .env  filter=sops diff=sops merge=sops                        ║
+# ║    .env  filter=sops diff=sops merge=sops -text                  ║
 # ║                                                                  ║
 # ║  install.sh registers the driver (merge.sops.driver).            ║
 # ║                                                                  ║
@@ -56,6 +56,11 @@ set -euo pipefail
 
 # Byte-wise pattern matching, whatever the caller's locale is.
 export LC_ALL=C
+# echo prints its arguments as they are, also when the caller exported
+# xpg_echo in BASHOPTS: the messages carry file names with C-style
+# escapes (lib.sh, sgf_quote_name), which echo would turn back into
+# control characters.
+shopt -u xpg_echo
 
 fail() {
 	echo "sops merge driver: $*" >&2
@@ -77,6 +82,10 @@ OURS="$2"
 THEIRS="$3"
 MARKER_SIZE="$4"
 PATHNAME="$5"
+# The name as the messages print it: one with a control character as git
+# prints it (lib.sh), so that it cannot forge a line or a terminal escape.
+sgf_quote_name "${PATHNAME}"
+SHOWN_NAME="${REPLY}"
 
 command -v sops >/dev/null 2>&1 || fail "sops not found on PATH"
 PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || fail "not inside a git repository"
@@ -103,34 +112,14 @@ umask 077
 # A run that was killed (SIGKILL) could not clean up after itself and
 # left plaintext behind. Remove such leftovers now, but only what is
 # clearly a leftover: another merge may be running in this repository
-# at this moment, and its directory matches the same pattern.
-#
-# left_behind <directory> : true when the run that made it is over.
-#   - It is older than an hour: no merge of one file takes that long.
-#   - Or the process id it recorded (the file "pid") is not running.
-# A fresh directory without that file belongs to a run that is starting.
-left_behind() {
-	local pid=""
-	if [[ -n "$(find "$1" -maxdepth 0 -mmin +60 2>/dev/null)" ]]; then
-		return 0
-	fi
-	[[ ! -r "$1/pid" ]] || pid="$(cat "$1/pid" 2>/dev/null || true)"
-	case "${pid}" in
-	"" | *[!0-9]*) return 1 ;;
-	esac
-	# kill -0 sends nothing: it only asks whether the process is there.
-	! kill -0 "${pid}" 2>/dev/null
-}
-for stale in "${GIT_DIR_ABS}"/sops-merge.??????; do
-	if [[ -d "${stale}" && ! -L "${stale}" ]] && left_behind "${stale}"; then
-		rm -rf "${stale}"
-	fi
-done
+# at this moment, and its directory matches the same pattern (lib.sh,
+# sgf_sweep_work_dirs).
+sgf_sweep_work_dirs "${GIT_DIR_ABS}" >/dev/null || true
 WORK="$(mktemp -d "${GIT_DIR_ABS}/sops-merge.XXXXXX")" || fail "cannot create a work directory under ${GIT_DIR_ABS}"
 trap 'rm -rf "${WORK}"' EXIT
 trap 'exit 129' HUP INT TERM
 # For the next run: this one is alive as long as this process is.
-printf '%s\n' "$$" >"${WORK}/pid"
+sgf_work_dir_owner >"${WORK}/pid"
 
 # decrypt_version <file with the stored blob> <file for the plaintext> <which>
 decrypt_version() {
@@ -148,21 +137,21 @@ decrypt_version() {
 		# file with any is not what was checked (and no SOPS document).
 		nuls="$(tr -cd '\000' <"${src}" | wc -c)" || nuls=""
 		[[ "${nuls//[!0-9]/}" == "0" ]] ||
-			fail "${which} version of ${PATHNAME} holds NUL bytes: it is not a SOPS document."
+			fail "${which} version of ${SHOWN_NAME} holds NUL bytes: it is not a SOPS document."
 		# Only with the key services this clone allows: their version is a
 		# blob of the branch being merged, and it names the service sops
 		# would ask.
 		if ! refused="$(sgf_services_refused "${STORE_FORMAT}" "${content}")"; then
 			{
-				echo "sops merge driver: ${which} version of ${PATHNAME} names a key service that this clone does not allow:"
+				echo "sops merge driver: ${which} version of ${SHOWN_NAME} names a key service that this clone does not allow:"
 				sgf_refusal "  " "${refused}"
 			} >&2
 			exit 129
 		fi
 		sops decrypt "${DECRYPT_ARGS[@]}" --filename-override "${PATHNAME}" "${src}" >"${dst}" ||
-			fail "cannot decrypt ${which} version of ${PATHNAME} (sops' message is above). Are your keys or cloud credentials available?"
+			fail "cannot decrypt ${which} version of ${SHOWN_NAME} (sops' message is above). Are your keys or cloud credentials available?"
 	elif sgf_is_sops_doc "${OTHER_FORMAT}" "${content}"; then
-		fail "${which} version of ${PATHNAME} is stored in the ${OTHER_FORMAT} format, but .sops-filter.conf says ${STORE_FORMAT}. Finish the format change on both branches first."
+		fail "${which} version of ${SHOWN_NAME} is stored in the ${OTHER_FORMAT} format, but .sops-filter.conf says ${STORE_FORMAT}. Finish the format change on both branches first."
 	else
 		# Not a SOPS document: committed before the filter existed.
 		cat "${src}" >"${dst}"
@@ -179,7 +168,7 @@ merge_status=0
 git merge-file --marker-size="${MARKER_SIZE}" -L ours -L base -L theirs \
 	"${WORK}/ours" "${WORK}/base" "${WORK}/theirs" || merge_status=$?
 if [[ "${merge_status}" -gt 127 ]]; then
-	fail "git merge-file failed on ${PATHNAME}"
+	fail "git merge-file failed on ${SHOWN_NAME}"
 fi
 
 # ── A conflict the storage format cannot hold ────
@@ -187,11 +176,12 @@ fi
 # KEY=VALUE lines and cannot be stored: keep OUR version (the file is
 # left untouched) and report the conflict.
 if [[ "${merge_status}" -ne 0 && "${STORE_FORMAT}" == "dotenv" ]]; then
-	echo "sops merge driver: CONFLICT in ${PATHNAME}: both sides changed the same lines." >&2
+	echo "sops merge driver: CONFLICT in ${SHOWN_NAME}: both sides changed the same lines." >&2
 	echo "  Conflict markers cannot be stored in the dotenv format, so OUR version was kept." >&2
 	echo "  Take a side:  git checkout --theirs -- ${PASTE_SPEC}   (or --ours)" >&2
 	echo "  or merge by hand with git mergetool. It writes the three versions in plaintext next to" >&2
-	echo "  the file and leaves a plaintext backup ${PATHNAME}.orig, which git add -A could commit." >&2
+	sgf_quote_name "${PATHNAME}.orig"
+	echo "  the file and leaves a plaintext backup ${REPLY}, which git add -A could commit." >&2
 	echo "  Set first:  git config mergetool.writeToTemp true   (its temporary files go elsewhere)" >&2
 	echo "              git config mergetool.keepBackup false   (no backup)" >&2
 	echo "  Then: git add -- ${PASTE_SPEC}" >&2
@@ -202,11 +192,14 @@ fi
 # clean-filter.sh reuses our stored blob when the merge changed nothing,
 # and verifies what sops returns.
 "${SCRIPT_DIR}/clean-filter.sh" "${PATHNAME}" <"${WORK}/ours" >"${WORK}/result" ||
-	fail "could not encrypt the merged ${PATHNAME} (see the message above)"
-cat "${WORK}/result" >"${OURS}"
+	fail "could not encrypt the merged ${SHOWN_NAME} (see the message above)"
+# Opened first: %A is emptied only once the result can be read.
+exec 3<"${WORK}/result" || fail "cannot read the merged ${SHOWN_NAME} (its work directory under ${GIT_DIR_ABS} is gone)"
+cat <&3 >"${OURS}"
+exec 3<&-
 
 if [[ "${merge_status}" -ne 0 ]]; then
-	echo "sops merge driver: CONFLICT in ${PATHNAME}. The working copy has conflict markers, in plaintext." >&2
+	echo "sops merge driver: CONFLICT in ${SHOWN_NAME}. The working copy has conflict markers, in plaintext." >&2
 	echo "  Edit the file, then: git add -- ${PASTE_SPEC}" >&2
 	exit 1
 fi

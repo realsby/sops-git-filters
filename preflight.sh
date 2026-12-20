@@ -30,9 +30,10 @@
 # ║  Usage:                                                          ║
 # ║    preflight.sh [--quiet]                                        ║
 # ║                                                                  ║
-# ║    --quiet   print nothing when decryption works; the warning    ║
+# ║    --quiet   print nothing when decryption works; the warnings   ║
 # ║              about managed files that are not SOPS documents     ║
-# ║              (they were not checked) still goes to stderr        ║
+# ║              (they were not checked) and about attribute lines   ║
+# ║              that no commit carries still go to stderr           ║
 # ║                                                                  ║
 # ║  A file that names a key service outside the list of this clone  ║
 # ║  (the git setting sops-git-filters.allow, lib.sh) fails the      ║
@@ -51,6 +52,11 @@ set -euo pipefail
 
 # Byte-wise pattern matching, whatever the caller's locale is.
 export LC_ALL=C
+# echo prints its arguments as they are, also when the caller exported
+# xpg_echo in BASHOPTS: the messages carry file names with C-style
+# escapes (lib.sh, sgf_quote_name), which echo would turn back into
+# control characters.
+shopt -u xpg_echo
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ ! -r "${SCRIPT_DIR}/lib.sh" ]]; then
@@ -108,29 +114,36 @@ sgf_allow_load "${TARGET_ROOT}"
 # count: recipients A and B in one group (either key will do) are not
 # the same as A and B in two groups (both are needed).
 #
+# Those fields are left out only where sops writes them, not wherever
+# their name appears. The encryption context of an AWS KMS key is a map
+# of names the user chose, and a key policy can allow Decrypt with one
+# context and refuse it with another: an entry there named "enc" or
+# "created_at" is part of the access rule.
+#
 # Only metadata that sops stores in clear is read. Returns 1 when the
-# document does not have the layout sops writes (one field per line): the
-# caller then checks that file on its own.
+# document cannot be read that way: the caller then checks that file on
+# its own.
 access_of() {
 	case "$1" in
 	json)
-		awk '
-		/^[ \t]*"(enc|created_at|lastmodified)"[ \t]*:/ { next }
-		# The version of sops, X.Y.Z. Not the "version" of an Azure key,
-		# which belongs to the name of the key.
-		/^[ \t]*"version"[ \t]*:[ \t]*"[0-9]+\.[0-9]+\.[0-9]+"/ { next }
-		/^[ \t]*"(data|mac)"[ \t]*:/ { own_line++; next }
-		{ sub(/\r$/, ""); print }
-		END { if (own_line != 2) exit 1 }
-		'
+		# The parser that checked the document (lib.sh) knows where each
+		# field sits, however the document is laid out.
+		awk -v access=1 "${SGF_AWK_IS_TOKEN}${SGF_AWK_META}${SGF_AWK_JSON}"
 		;;
 	dotenv)
+		# The dotenv store writes the metadata flat. The data key and the
+		# time of a key entry are dropped:
+		#   sops_kms__list_0__map_enc
+		#   sops_key_groups__list_1__map_age__list_0__map_created_at
+		# A name in the encryption context of a kms entry is kept:
+		#   sops_kms__list_0__map_context__map_enc
 		awk '
 		/^sops_/ {
 			key = $0
 			sub(/=.*/, "", key)
 			if (key == "sops_mac") { mac++; next }
-			if (key == "sops_lastmodified" || key == "sops_version" || key ~ /__map_(enc|created_at)$/) next
+			if (key == "sops_lastmodified" || key == "sops_version") next
+			if (key ~ /^sops_(key_groups__list_[0-9]+__map_)?[a-z_]+__list_[0-9]+__map_(enc|created_at)$/) next
 			sub(/\r$/, "")
 			print
 		}
@@ -168,12 +181,15 @@ while IFS= read -r -d '' record; do
 	path="${record#*$'\t'}"
 	[[ "${path}" != "${previous_path}" ]] || continue
 	previous_path="${path}"
+	# The name as the messages print it (lib.sh).
+	sgf_quote_name "${path}"
+	shown="${REPLY}"
 
 	mode="${record%% *}"
 	sha="${record#* }"
 	sha="${sha%% *}"
 	if [[ -z "${sha}" ]]; then
-		echo "preflight: cannot read the index entry of ${path}." >&2
+		echo "preflight: cannot read the index entry of ${shown}." >&2
 		unreadable=$((unreadable + 1))
 		continue
 	fi
@@ -189,7 +205,7 @@ while IFS= read -r -d '' record; do
 		continue
 		;;
 	*)
-		echo "preflight: cannot read the stored version of ${path}." >&2
+		echo "preflight: cannot read the stored version of ${shown}." >&2
 		unreadable=$((unreadable + 1))
 		continue
 		;;
@@ -213,7 +229,7 @@ while IFS= read -r -d '' record; do
 	if ! refused="$(sgf_blob_services_refused "${STORE_FORMAT}" "${sha}" "${TARGET_ROOT}")"; then
 		failed=$((failed + 1))
 		{
-			echo "preflight: ${path} names a key service that this clone does not allow:"
+			echo "preflight: ${shown} names a key service that this clone does not allow:"
 			sgf_refusal "  " "${refused}"
 		} >&2
 		continue
@@ -225,12 +241,29 @@ while IFS= read -r -d '' record; do
 	fi
 	failed=$((failed + 1))
 	{
-		echo "preflight: sops cannot decrypt ${path} (its message is above)."
+		echo "preflight: sops cannot decrypt ${shown} (its message is above)."
 		echo "  Are your keys or credentials available?"
 		# shellcheck disable=SC2046  # one word per key type
 		sgf_credential_hint "    " $(git -C "${TARGET_ROOT}" cat-file blob "${sha}" | sgf_doc_key_types)
 	} >&2
 done < <(sgf_ls_managed "${TARGET_ROOT}")
+
+# ── Attribute lines that no commit carries ────
+# A line such as ".env -filter" in .git/info/attributes takes the filter
+# off a path (sgf_attribute_overrides, lib.sh). Git then runs no smudge
+# filter there, so a checkout of that path cannot stop half-way, which
+# is what this script answers: its exit status stays. But `git add`
+# stages that file in plaintext, and the walk above did not see it. A
+# warning, which --quiet does not hide, as below. A file that cannot be
+# read gets its own line from lib.sh.
+if overrides="$(sgf_attribute_overrides "${TARGET_ROOT}" preflight)" && [[ -n "${overrides}" ]]; then
+	{
+		echo "preflight: these lines in a file that no commit carries can change which files are encrypted:"
+		printf '%s\n' "${overrides}" | sed 's/^/  /'
+		echo "  git add obeys them and may stage a secret in plaintext, and this check does not"
+		echo "  see a file they take the filter off. Remove them (README, \"The pre-commit guard\")."
+	} >&2
+fi
 
 if [[ "${failed}" -ne 0 ]]; then
 	{

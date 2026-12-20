@@ -34,6 +34,11 @@ set -euo pipefail
 
 # Byte-wise pattern matching, whatever the caller's locale is.
 export LC_ALL=C
+# echo prints its arguments as they are, also when the caller exported
+# xpg_echo in BASHOPTS: the messages carry file names with C-style
+# escapes (lib.sh, sgf_quote_name), which echo would turn back into
+# control characters.
+shopt -u xpg_echo
 
 # This script may be reached through a symlink
 # (.git/hooks/pre-commit -> ../../utilities/sops-git-filters/encryption-guard.sh).
@@ -77,7 +82,7 @@ INDEX_MODES=()
 INDEX_OIDS=()
 INDEX_PATHS=()
 check_entries() {
-	local i=0 line meta path status why managed=0
+	local i=0 line meta path shown status why managed=0
 	local unencrypted="" unreadable="" other_format=""
 
 	while IFS= read -r line; do
@@ -87,6 +92,10 @@ check_entries() {
 			return 2
 		fi
 		path="${REPLY}"
+		# In the report: a name with a control character as git prints it
+		# (lib.sh), so that it cannot forge a line or a terminal escape.
+		sgf_quote_name "${path}"
+		shown="${REPLY}"
 		INDEX_MODES[i]="${meta%% *}"
 		meta="${meta#* }"
 		INDEX_OIDS[i]="${meta%% *}"
@@ -106,16 +115,16 @@ check_entries() {
 			fi
 			case "${status}" in
 			0) ;;
-			2) unreadable="${unreadable}   - ${path}"$'\n' ;;
+			2) unreadable="${unreadable}   - ${shown}"$'\n' ;;
 			*)
 				# Encrypted, but in the format .sops-filter.conf does not
 				# name: a storage-format change that is not finished.
 				if sgf_blob_is_sops_doc "${OTHER_FORMAT}" "${INDEX_OIDS[i]}" "${PROJECT_ROOT}"; then
-					other_format="${other_format}   - ${path}"$'\n'
+					other_format="${other_format}   - ${shown}"$'\n'
 				else
 					# Why not: a line number or a key name, never a value.
 					why="$(sgf_blob_problem "${STORE_FORMAT}" "${INDEX_OIDS[i]}" "${PROJECT_ROOT}")"
-					unencrypted="${unencrypted}   - ${path}${why:+  (${why})}"$'\n'
+					unencrypted="${unencrypted}   - ${shown}${why:+  (${why})}"$'\n'
 				fi
 				;;
 			esac
@@ -141,6 +150,7 @@ check_entries() {
 		echo " To fix:" >&2
 		echo "   1. Configure the filters: run install.sh from this tool's directory." >&2
 		echo "   2. Re-stage through the filter:  git add --renormalize -- <file>" >&2
+		sgf_decrypt_first "${unencrypted}" "      " >&2
 		echo "   3. A file that was already committed like this is in history:" >&2
 		echo "      rotate that secret." >&2
 		echo " If the reason names a key that sops does not write and your sops is" >&2
@@ -227,135 +237,18 @@ left_out_of_commit() {
 
 # ── Attribute files that no commit carries ───────────────────────
 # check-attr --cached replaces the .gitattributes of the working tree by
-# those of the index, but git still reads three files outside the tree:
-#
-#   $GIT_DIR/info/attributes   above every .gitattributes
-#   core.attributesFile        below them all (default
-#                              ~/.config/git/attributes)
-#   the system file            below them all ($(prefix)/etc/gitattributes)
-#
-# A line in info/attributes such as ".env -filter" wins over the
-# "filter=sops" of the commit. `git add` then stages the plaintext, and
-# the guard, which asks git, no longer counted .env as SOPS-managed: the
-# plaintext reached the commit (audit A-11). The two lower files cannot
-# override a .gitattributes with a line of their own, but a macro they
-# define applies wherever its name is used: "[attr]binary -filter"
-# reaches every path a .gitattributes marks "filter=sops binary".
-#
-# Git cannot be asked for the attributes without these files, so the
-# guard reads them and blocks while one of them could change the filter
-# attribute of a path:
-#   - info/attributes: a line that sets filter to anything but "sops"
-#     (filter, -filter, !filter, filter=lfs), sets a macro, or redefines
-#     a macro of the root .gitattributes of the index;
-#   - any of the three: a macro definition that sets filter to anything
-#     but "sops", or sets another macro.
-# A macro is a name an [attr] line defines, in these files or in the
-# root .gitattributes (the only one git takes macros from). The built-in
-# "binary" (-diff -merge -text) counts only once a file redefines it.
-# Only a macro that is set expands: "-name", "!name" and "name=value"
-# do not. Lines with none of this (`*.bin binary`, comments) pass. A
-# quoted pattern with a blank in it is split like the attributes after
-# it: a word of it can only add a false alarm, never hide an attribute.
-#
-# A file that exists but cannot be read fails the check. Git older than
-# 2.42 cannot say where the system file is; it is not read then.
-# attr.tree and GIT_ATTR_SOURCE need nothing here: check-attr --cached
-# ignores them (check_entries names them when plaintext is staged).
-#
-# attribute_overrides prints "<file>:<line number>: <line>" for each
-# such line. Exit status: 0 done (with output or not), 2 cannot tell.
-attribute_overrides() {
-	local info global system file
-	local -a files=()
-
-	info="$(git -C "${PROJECT_ROOT}" rev-parse --git-path info/attributes)" || return 2
-	if ! global="$(git -C "${PROJECT_ROOT}" var GIT_ATTR_GLOBAL 2>/dev/null)"; then
-		# git before 2.42: the same lookup, by hand.
-		global="$(git -C "${PROJECT_ROOT}" config --type=path core.attributesFile 2>/dev/null)" || global=""
-		if [[ -z "${global}" && -n "${XDG_CONFIG_HOME:-}" ]]; then
-			global="${XDG_CONFIG_HOME}/git/attributes"
-		elif [[ -z "${global}" && -n "${HOME:-}" ]]; then
-			global="${HOME}/.config/git/attributes"
-		fi
-	fi
-	# Prints nothing and fails under GIT_ATTR_NOSYSTEM, and before 2.42.
-	system="$(git -C "${PROJECT_ROOT}" var GIT_ATTR_SYSTEM 2>/dev/null)" || system=""
-
-	# awk takes the role of each file from an assignment before it. Every
-	# path is made absolute, so none is taken for an assignment itself.
-	for file in "system=${system}" "global=${global}" "info=${info}"; do
-		[[ -n "${file#*=}" ]] || continue
-		sgf_is_absolute "${file#*=}" || file="${file%%=*}=${PROJECT_ROOT}/${file#*=}"
-		[[ -e "${file#*=}" ]] || continue
-		if [[ -d "${file#*=}" || ! -r "${file#*=}" ]]; then
-			echo "encryption-guard: cannot read ${file#*=}, an attributes file git reads too" >&2
-			return 2
-		fi
-		files+=("role=${file%%=*}" "${file#*=}")
-	done
-	[[ "${#files[@]}" -gt 0 ]] || return 0
-
-	# On stdin: the root .gitattributes of the index (a blob per stage
-	# while it is unmerged), for the names of its macros.
-	{
-		git -C "${PROJECT_ROOT}" ls-files -s -- .gitattributes |
-			awk -F '\t' '$2 == ".gitattributes" { split($1, m, " "); print m[2] }' |
-			while IFS= read -r file; do
-				git -C "${PROJECT_ROOT}" cat-file blob "${file}" </dev/null || exit 2
-				echo
-			done
-	} | awk '
-	{
-		text = $0
-		sub(/\r$/, "", text)
-		gsub(/\r/, " ") # git counts a CR as a blank
-		if (NF == 0 || substr($1, 1, 1) == "#") next
-		n++
-		src[n] = role
-		file[n] = FILENAME
-		num[n] = FNR
-		line[n] = text
-		first = 2
-		if (substr($1, 1, 6) == "[attr]") {
-			name = substr($1, 7)
-			if (name == "") {
-				name = $2
-				first = 3
-			}
-			defines[n] = name
-			macro[name] = 1
-			if (role == "tree") tree_macro[name] = 1
-		}
-		for (i = first; i <= NF; i++) {
-			t = $i
-			c = substr(t, 1, 1)
-			if (c == "-" || c == "!") t = substr(t, 2)
-			eq = index(t, "=")
-			key = eq ? substr(t, 1, eq - 1) : t
-			if (key == "filter" && $i != "filter=sops") touches[n] = 1
-			if (c != "-" && c != "!" && !eq) uses[n] = uses[n] " " key
-		}
-	}
-	END {
-		for (k = 1; k <= n; k++) {
-			if (src[k] == "tree") continue
-			if (src[k] != "info" && defines[k] == "") continue
-			bad = touches[k]
-			m = split(uses[k], used, " ")
-			for (j = 1; j <= m; j++)
-				if (used[j] in macro) bad = 1
-			if (src[k] == "info" && defines[k] != "" && (defines[k] in tree_macro)) bad = 1
-			if (bad) printf "%s:%d: %s\n", file[k], num[k], line[k]
-		}
-	}' role=tree - "${files[@]}" || return 2
-}
+# those of the index, but git still reads three files outside the tree
+# ($GIT_DIR/info/attributes, core.attributesFile, the system file). A
+# line there can change the filter attribute of a path: then `git add`
+# may stage a secret in plaintext that the check above does not count as
+# SOPS-managed. sgf_attribute_overrides (lib.sh) names such lines, and
+# the guard blocks while there is one.
 
 # `|| status=$?` keeps errexit from ending the script before the
 # message below. With pipefail, a failing listing fails the pipeline
 # too, even when check_entries saw nothing wrong in the part it got.
 status=0
-overrides="$(attribute_overrides)" || status=$?
+overrides="$(sgf_attribute_overrides "${PROJECT_ROOT}" encryption-guard)" || status=$?
 if [[ "${status}" -eq 0 && -n "${overrides}" ]]; then
 	blocked "a local attributes file can change which files are encrypted"
 	echo " These lines set the filter attribute, or a macro that can, in a file" >&2
