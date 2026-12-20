@@ -289,13 +289,13 @@ elif shape="$(printf '%s' "${INPUT}" | sgf_sops_shape)"; then
 	why="$(printf '%s' "${INPUT}" | sgf_doc_problem "${shape}")"
 	input_id="$(printf '%s' "${INPUT}" | tr -d '\r' | git hash-object --stdin 2>/dev/null || true)"
 	if [[ -n "${input_id}" && "${input_id}" == "${STORED_ID}" ]]; then
-		echo "sops clean filter: ${FILENAME} holds the SOPS document git holds, in a shape this tool refuses${why:+ (${why})} — storing it unchanged" >&2
+		echo "sops clean filter: ${SHOWN_NAME} holds the SOPS document git holds, in a shape this tool refuses${why:+ (${why})} — storing it unchanged" >&2
 		echo "  To store it as this tool expects, decrypt it in place, then stage it again:" >&2
 		echo "    $(sgf_decrypt_command "${shape}" "${PASTE_PATH}")" >&2
 		git cat-file blob "${STORED_ID}"
 		exit 0
 	fi
-	echo "ERROR: the working copy of ${FILENAME} is a SOPS document in a shape this tool refuses" >&2
+	echo "ERROR: the working copy of ${SHOWN_NAME} is a SOPS document in a shape this tool refuses" >&2
 	[[ -z "${why}" ]] || echo "       (${why})." >&2
 	echo "       Refusing to encrypt ciphertext again: it would decrypt to ciphertext, not to the secret." >&2
 	echo "       Decrypt it in place, then stage it:" >&2
