@@ -488,9 +488,12 @@ test_guard_is_fast_with_many_tracked_files() {
 }
 
 # Names that need quoting in git's text output, or that look like
-# pathspec magic or an index stage. Each one must be found and named
-# byte for byte, and nothing else. Staged straight into the index, so
-# names a file system refuses can be tested too.
+# pathspec magic or an index stage. Each one must be found and named, and
+# nothing else: byte for byte, or, with a control character in it, as
+# git prints it (double quotes, C-style escapes), so that the name cannot
+# forge a line of the report or a terminal escape (audit SEC-007).
+# Staged straight into the index, so names a file system refuses can be
+# tested too.
 test_guard_names_plaintext_files_with_awkward_names() {
 	unfiltered_repo
 	local names=(
@@ -536,12 +539,23 @@ test_guard_names_plaintext_files_with_awkward_names() {
 	run "${TOOL}/encryption-guard.sh"
 	assert_ne "${RC}" "0" "guard exit status"
 	for name in "${names[@]}"; do
-		assert_contains "${OUT}" $'\n'"   - ${name}  (" "guard names [${name}]"
+		assert_contains "${OUT}" $'\n'"   - $(shown_name "${name}")  (" "guard names [${name}]"
 	done
+	# Two of them as git prints them, written out.
+	case " ${names[*]} " in
+	*$'new\nline.secret'*) assert_contains "${OUT}" $'\n''   - "new\nline.secret"  (' "guard names the file with a newline" ;;
+	esac
+	case " ${names[*]} " in
+	*$'esc\033[31mred.secret'*) assert_contains "${OUT}" $'\n''   - "esc\033[31mred.secret"  (' "guard names the file with an ESC" ;;
+	esac
+	# Not one control character but the line ends: no ESC, and a newline
+	# in a name does not start a line.
+	[[ "${OUT//$'\n'/}" != *[[:cntrl:]]* ]] || fail "a control character in the guard output"
 	assert_not_contains "${OUT}" "plain.txt" "guard output"
 	assert_not_contains "${OUT}" $'caf\303\251.txt' "guard output"
 	assert_not_contains "${OUT}" "hunter" "guard output"
 	assert_eq "$(printf '%s\n' "${OUT}" | grep -c '^   - ')" "${#names[@]}" "lines that name a file"
+	assert_eq "$(printf '%s\n' "${OUT}" | grep -c '^line.secret')" "0" "a line that starts in a name"
 	skip_if_refused
 }
 
@@ -583,7 +597,7 @@ test_guard_checks_every_stage_of_an_unmerged_path() {
 			assert_eq "$(git ls-files -u | wc -l | tr -d ' ')" "${entries}" "test fixture: unmerged entries"
 			run "${TOOL}/encryption-guard.sh"
 			assert_ne "${RC}" "0" "guard exit status with plaintext in stage ${stage} of [${name}]"
-			assert_contains "${OUT}" $'\n'"   - ${name}  (" "guard names [${name}] (stage ${stage})"
+			assert_contains "${OUT}" $'\n'"   - $(shown_name "${name}")  (" "guard names [${name}] (stage ${stage})"
 			set_stage "${name}" "${stage}" "$(sops_blob "stage ${stage}")"
 		done
 	done
@@ -607,8 +621,8 @@ test_guard_tells_intent_to_add_from_staged_under_awkward_names() {
 	git add -- "${staged}"
 	run "${TOOL}/encryption-guard.sh"
 	assert_ne "${RC}" "0" "guard exit status with a staged empty file"
-	assert_contains "${OUT}" "- ${staged}" "guard names the staged file"
-	assert_not_contains "${OUT}" "- ${ita}" "guard output"
+	assert_contains "${OUT}" "- $(shown_name "${staged}")" "guard names the staged file"
+	assert_not_contains "${OUT}" "- $(shown_name "${ita}")" "guard output"
 }
 
 # If the guard cannot list the index it must not wave the commit through.

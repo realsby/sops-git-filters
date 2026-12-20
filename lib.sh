@@ -5,8 +5,8 @@
 # ║                                                                  ║
 # ║  Sourced by the other scripts (clean-filter.sh, smudge-filter.sh,║
 # ║  install.sh, encryption-guard.sh, merge-driver.sh, rekey.sh,     ║
-# ║  preflight.sh). It must sit next to them: copy it along when you ║
-# ║  vendor the scripts. Nothing here runs on its own.               ║
+# ║  preflight.sh, check.sh). It must sit next to them: copy it      ║
+# ║  along when you vendor the scripts. Nothing here runs on its own.║
 # ║                                                                  ║
 # ║  The main job of this file is one question, asked in three       ║
 # ║  places: "is this blob a completely encrypted SOPS document?"    ║
@@ -265,6 +265,48 @@ sgf_is_absolute() {
 	return 1
 }
 
+# ── File names in messages ────────────────────────────────────────
+# Whoever can add a file under a managed pattern picks its name. Printed
+# as it is, a newline in a name starts a line of its own, which can pass
+# for a line of the report, and an ESC starts a terminal escape sequence.
+# A name with a control character (a byte below 0x20, or 0x7f) is
+# printed as git prints it: in double quotes, with C-style escapes (\n,
+# \t, \033, ..., and \" and \\ for a quote and a backslash). Any other
+# name is printed as it is (audit SEC-007).
+#
+# sgf_quote_name <name> [<quote>] : the name as a message prints it, in
+# REPLY. With the quote ' in place of ", the same escapes make the body
+# of a $'...' string of bash and zsh (sgf_paste_path below). In the C
+# locale (see the top of this file) [[:cntrl:]] is exactly the bytes
+# above. Builtins only: no subshell per name.
+sgf_quote_name() {
+	local rest="$1" quote="${2:-\"}" out="" c
+	if [[ "${rest}" != *[[:cntrl:]]* ]]; then
+		REPLY="${rest}"
+		return 0
+	fi
+	while [[ -n "${rest}" ]]; do
+		c="${rest:0:1}"
+		rest="${rest:1}"
+		case "${c}" in
+		"${quote}" | "\\") out="${out}\\${c}" ;;
+		$'\a') out="${out}\\a" ;;
+		$'\b') out="${out}\\b" ;;
+		$'\t') out="${out}\\t" ;;
+		$'\n') out="${out}\\n" ;;
+		$'\v') out="${out}\\v" ;;
+		$'\f') out="${out}\\f" ;;
+		$'\r') out="${out}\\r" ;;
+		[[:cntrl:]])
+			printf -v c '\\%03o' "'${c}"
+			out="${out}${c}"
+			;;
+		*) out="${out}${c}" ;;
+		esac
+	done
+	REPLY="${quote}${out}${quote}"
+}
+
 # ── Paths in the commands a message prints ────────────────────────
 # A message that tells the user what to run gives the full path in single
 # quotes, so the line can be pasted as it is, from any directory of the
@@ -280,9 +322,19 @@ sgf_is_absolute() {
 # The pattern and the replacement are unquoted variables: bash 3.2 keeps
 # the quotes of "$q" in the result of "${1//"$q"/"$r"}", and bash 5.2
 # reads an unquoted & in the replacement as the match (there is none).
+#
+# A path with a control character is printed as $'...', with the
+# escapes of sgf_quote_name: bash and zsh read it as the same path, and
+# the message carries no newline or ESC of the name.
 sgf_paste_path() {
 	local q="'" r="'\\''"
-	printf "'%s'" "${1//$q/$r}"
+	case "$1" in
+	*[[:cntrl:]]*)
+		sgf_quote_name "$1" "'"
+		printf '$%s' "${REPLY}"
+		;;
+	*) printf "'%s'" "${1//$q/$r}" ;;
+	esac
 }
 
 # sgf_paste_pathspec <absolute path> : the same, for a git command that
@@ -317,6 +369,136 @@ sgf_through_symlink() {
 		[[ ! -L "${dir}" ]] || return 0
 	done
 	[[ -L "${dir}/${rest}" ]]
+}
+
+# ── Attribute files that no commit carries ────────────────────────
+# Git reads three attribute files outside the tree:
+#
+#   $GIT_DIR/info/attributes   above every .gitattributes
+#   core.attributesFile        below them all (default
+#                              ~/.config/git/attributes)
+#   the system file            below them all ($(prefix)/etc/gitattributes)
+#
+# A line in info/attributes such as ".env -filter" wins over the
+# "filter=sops" of the commit. `git add` then stages the plaintext, and
+# the guard, which asks git, no longer counted .env as SOPS-managed: the
+# plaintext reached the commit (audit A-11). install.sh and preflight.sh
+# ask git too: they took such a .env for a file that is not managed
+# (audit SEC-008). The two lower files cannot override a .gitattributes
+# with a line of their own, but a macro they define applies wherever its
+# name is used: "[attr]binary -filter" reaches every path a
+# .gitattributes marks "filter=sops binary".
+#
+# Git cannot be asked for the attributes without these files, so they
+# are read here, for a line that could change the filter attribute of a
+# path:
+#   - info/attributes: a line that sets filter to anything but "sops"
+#     (filter, -filter, !filter, filter=lfs), sets a macro, or redefines
+#     a macro of the root .gitattributes of the index;
+#   - any of the three: a macro definition that sets filter to anything
+#     but "sops", or sets another macro.
+# A macro is a name an [attr] line defines, in these files or in the
+# root .gitattributes (the only one git takes macros from). The built-in
+# "binary" (-diff -merge -text) counts only once a file redefines it.
+# Only a macro that is set expands: "-name", "!name" and "name=value"
+# do not. Lines with none of this (`*.bin binary`, comments) pass. A
+# quoted pattern with a blank in it is split like the attributes after
+# it: a word of it can only add a false alarm, never hide an attribute.
+#
+# A file that exists but cannot be read fails the check. Git older than
+# 2.42 cannot say where the system file is; it is not read then.
+# attr.tree and GIT_ATTR_SOURCE need nothing here: check-attr --cached
+# ignores them (the guard names them when plaintext is staged).
+#
+# sgf_attribute_overrides <repo root> <who>
+# Prints "<file>:<line number>: <line>" for each such line. Exit status:
+# 0 done (with output or not), 2 cannot tell ("<who>: cannot read ..."
+# on stderr). The encryption guard blocks while it prints a line;
+# install.sh, preflight.sh and check.sh name them.
+sgf_attribute_overrides() {
+	local root="$1" who="$2" info global system file
+	local -a files=()
+
+	info="$(git -C "${root}" rev-parse --git-path info/attributes)" || return 2
+	if ! global="$(git -C "${root}" var GIT_ATTR_GLOBAL 2>/dev/null)"; then
+		# git before 2.42: the same lookup, by hand.
+		global="$(git -C "${root}" config --type=path core.attributesFile 2>/dev/null)" || global=""
+		if [[ -z "${global}" && -n "${XDG_CONFIG_HOME:-}" ]]; then
+			global="${XDG_CONFIG_HOME}/git/attributes"
+		elif [[ -z "${global}" && -n "${HOME:-}" ]]; then
+			global="${HOME}/.config/git/attributes"
+		fi
+	fi
+	# Prints nothing and fails under GIT_ATTR_NOSYSTEM, and before 2.42.
+	system="$(git -C "${root}" var GIT_ATTR_SYSTEM 2>/dev/null)" || system=""
+
+	# awk takes the role of each file from an assignment before it. Every
+	# path is made absolute, so none is taken for an assignment itself.
+	for file in "system=${system}" "global=${global}" "info=${info}"; do
+		[[ -n "${file#*=}" ]] || continue
+		sgf_is_absolute "${file#*=}" || file="${file%%=*}=${root}/${file#*=}"
+		[[ -e "${file#*=}" ]] || continue
+		if [[ -d "${file#*=}" || ! -r "${file#*=}" ]]; then
+			echo "${who}: cannot read ${file#*=}, an attributes file git reads too" >&2
+			return 2
+		fi
+		files+=("role=${file%%=*}" "${file#*=}")
+	done
+	[[ "${#files[@]}" -gt 0 ]] || return 0
+
+	# On stdin: the root .gitattributes of the index (a blob per stage
+	# while it is unmerged), for the names of its macros.
+	{
+		git -C "${root}" ls-files -s -- .gitattributes |
+			awk -F '\t' '$2 == ".gitattributes" { split($1, m, " "); print m[2] }' |
+			while IFS= read -r file; do
+				git -C "${root}" cat-file blob "${file}" </dev/null || exit 2
+				echo
+			done
+	} | awk '
+	{
+		text = $0
+		sub(/\r$/, "", text)
+		gsub(/\r/, " ") # git counts a CR as a blank
+		if (NF == 0 || substr($1, 1, 1) == "#") next
+		n++
+		src[n] = role
+		file[n] = FILENAME
+		num[n] = FNR
+		line[n] = text
+		first = 2
+		if (substr($1, 1, 6) == "[attr]") {
+			name = substr($1, 7)
+			if (name == "") {
+				name = $2
+				first = 3
+			}
+			defines[n] = name
+			macro[name] = 1
+			if (role == "tree") tree_macro[name] = 1
+		}
+		for (i = first; i <= NF; i++) {
+			t = $i
+			c = substr(t, 1, 1)
+			if (c == "-" || c == "!") t = substr(t, 2)
+			eq = index(t, "=")
+			key = eq ? substr(t, 1, eq - 1) : t
+			if (key == "filter" && $i != "filter=sops") touches[n] = 1
+			if (c != "-" && c != "!" && !eq) uses[n] = uses[n] " " key
+		}
+	}
+	END {
+		for (k = 1; k <= n; k++) {
+			if (src[k] == "tree") continue
+			if (src[k] != "info" && defines[k] == "") continue
+			bad = touches[k]
+			m = split(uses[k], used, " ")
+			for (j = 1; j <= m; j++)
+				if (used[j] in macro) bad = 1
+			if (src[k] == "info" && defines[k] != "" && (defines[k] in tree_macro)) bad = 1
+			if (bad) printf "%s:%d: %s\n", file[k], num[k], line[k]
+		}
+	}' role=tree - "${files[@]}" || return 2
 }
 
 # ── One encrypted value ───────────────────────────────────────────
@@ -450,17 +632,39 @@ function shown(k) {
 #
 # With -v explain=1 it prints the reason for a refusal (a few words,
 # no content of the document) instead of the kind.
+#
+# With -v access=1 it prints instead what decides who can decrypt the
+# document (preflight.sh): the nesting, and every value of the metadata
+# but those that differ from file to file by nature (own_field). Two
+# documents with the same output need the same keys, however they are
+# laid out.
 # shellcheck disable=SC2016  # $0 and friends belong to awk
 SGF_AWK_JSON='
 function fail(msg) { if (!failed) { failed = 1; why = msg } }
+
+# The fields that differ from file to file by nature: the data, the MAC,
+# the time stamps, the encrypted data key of an entry, and the version of
+# sops, which says nothing about who can read the file. Only where sops
+# writes them: in the encryption context of a kms entry, "enc" is a name
+# the user chose.
+function own_field(kind, k) {
+	if (kind == "doc") return k == "data"
+	if (kind == "meta") return k == "mac" || k == "lastmodified" || k == "version"
+	if (kind == "entry") return k == "enc" || k == "created_at"
+	return 0
+}
 
 # The stack. Kinds: doc, meta, list (of key entries), entry, ctx (the kms
 # encryption context), groups (key_groups), group. A list and its entries
 # also carry the kind of key they hold (kms, age, ...). States of an
 # object: k0 key or end, k key, c colon, v value, e comma or end. Of a
 # list: v0 value or end, v value, e comma or end.
-function push(kind, st, type) { depth++; K[depth] = kind; St[depth] = st; Type[depth] = type; Fid[depth] = ++fid }
+function push(kind, st, type) {
+	if (access) print kind " " type
+	depth++; K[depth] = kind; St[depth] = st; Type[depth] = type; Fid[depth] = ++fid
+}
 function pop() {
+	if (access) print "end"
 	depth--
 	if (depth == 0) done = 1
 	else St[depth] = "e"
@@ -517,6 +721,7 @@ function on_string(s,    kind, st, k) {
 	} else if (kind == "entry" && keys) {
 		F[k] = s
 	}
+	if (access && !own_field(kind, k)) print "\"" k "\": \"" s "\""
 	St[depth] = "e"
 }
 
@@ -534,6 +739,7 @@ function on_scalar(t,    kind, k) {
 			fail("a value of the wrong kind" shown(k)); return
 		}
 	}
+	if (access && !own_field(kind, k)) print "\"" k "\": " t
 	St[depth] = "e"
 }
 
@@ -602,7 +808,7 @@ function outside(s,    c) {
 		else if (c == ":") on_colon()
 		else if (c == ",") on_comma()
 		else if (match(s, /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?/)) {
-			on_scalar("number")
+			on_scalar(substr(s, 1, RLENGTH))
 			s = substr(s, RLENGTH + 1)
 			continue
 		} else if (match(s, /^(true|false|null)/)) {
@@ -684,7 +890,7 @@ END {
 		if (explain) print why
 		exit 1
 	}
-	if (!explain && !keys) print datakind
+	if (!explain && !keys && !access) print datakind
 }
 '
 
@@ -1137,6 +1343,155 @@ sgf_warn_if_outdated() {
 		echo "sops-git-filters: git runs the installed copy, version ${installed}, but ${source} holds ${theirs}." >&2
 		echo "  The update has no effect until you run ${source}/install.sh (from a checkout you trust)." >&2
 	fi
+	return 0
+}
+
+# ── What install.sh sets up, and check.sh compares ────────────────
+# Both scripts take these from here, so that check.sh asks for exactly
+# what install.sh writes.
+
+# The scripts git runs, which install.sh copies into
+# <git common dir>/sops-git-filters/. lib.sh first: the others load it.
+# shellcheck disable=SC2034  # read by install.sh and check.sh
+SGF_RUNTIME_SCRIPTS="lib.sh clean-filter.sh smudge-filter.sh merge-driver.sh harden-permissions.sh"
+
+# The commands install.sh writes into git config. Why they look like
+# this: install.sh, "Where git finds the scripts" and the note on
+# textconv below it.
+# shellcheck disable=SC2016  # $(...) must reach git's shell unexpanded
+SGF_INSTALLED_Q='"$(git rev-parse --git-common-dir)"/sops-git-filters'
+# shellcheck disable=SC2034  # read by install.sh and check.sh
+SGF_CLEAN_CMD="${SGF_INSTALLED_Q}/clean-filter.sh %f"
+# shellcheck disable=SC2034  # read by install.sh and check.sh
+SGF_MERGE_CMD="${SGF_INSTALLED_Q}/merge-driver.sh %O %A %B %L %P"
+# shellcheck disable=SC2034  # read by install.sh and check.sh
+SGF_TEXTCONV_CMD="cat"
+
+# sgf_smudge_cmd <format> : the smudge command for that storage format
+sgf_smudge_cmd() {
+	printf '%s\n' "${SGF_INSTALLED_Q}/smudge-filter.sh $1 %f"
+}
+
+# sgf_installed_note <tool directory> <repository root>
+# Sets SGF_INSTALLED_NOTE to the text of the file INSTALLED that
+# install.sh writes next to the copy: the version of this lib.sh, and
+# where the checkout of the tool is. A checkout inside the repository is
+# named by its path from the top, which holds in every worktree and after
+# a move (sgf_warn_if_outdated reads it).
+SGF_INSTALLED_NOTE=""
+sgf_installed_note() {
+	local source="$1"
+	[[ "$1" != "$2"/* ]] || source="${1#"$2"/}"
+	SGF_INSTALLED_NOTE="version=${SGF_VERSION}"$'\n'"source=${source}"$'\n'
+}
+
+# The hooks install.sh writes: each runs the installed
+# harden-permissions.sh, which sets SOPS-managed files back to 0600. The
+# marker is a line of each of them, in every release.
+# shellcheck disable=SC2034  # read by install.sh and check.sh
+SGF_HOOK_NAMES="post-checkout post-merge post-rewrite post-applypatch post-commit"
+# shellcheck disable=SC2034  # read by install.sh and check.sh
+SGF_HOOK_MARKER="# managed by sops-git-filters (secret file permissions)"
+
+# sgf_hook_text <hook name> : the hook install.sh writes. install.sh
+# keeps the texts of earlier releases, to recognise those files.
+sgf_hook_text() {
+	cat <<EOF
+#!/usr/bin/env bash
+${SGF_HOOK_MARKER}
+#
+# $1: git cannot store mode 0600, so a command that writes a
+# SOPS-managed file again (through the smudge filter) leaves it with
+# the caller's umask (0644 by default). Re-tighten every filter=sops file.
+#
+# Generated by install.sh. It runs the copy of harden-permissions.sh that
+# install.sh put under the git directory, not a file of the working tree.
+# Delete it to opt out; re-running install.sh restores it.
+set -u
+root="\$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+common="\$(git rev-parse --git-common-dir 2>/dev/null)" || exit 0
+HARDEN="\${common}/sops-git-filters/harden-permissions.sh"
+[ -x "\${HARDEN}" ] || exit 0
+"\${HARDEN}" --root "\${root}" --quiet || true
+exit 0
+EOF
+}
+
+# sgf_hooks_dir <repo root> : the directory git runs the hooks of that
+# repository from, as an absolute path (symlinks not resolved).
+# core.hooksPath wins over $GIT_DIR/hooks when it is set. It is a pathname
+# value, so read it with --type=path (git >= 2.18): git expands a leading
+# ~ itself, and without this a "~/.githooks" setting would be treated as
+# a relative path inside the repo. C:/... on Windows is absolute too
+# (sgf_is_absolute): taken for a relative path, a machine-wide
+# ~/.githooks was a directory inside the repository, and the hooks went
+# there, where git never runs them.
+sgf_hooks_dir() {
+	local dir
+	dir="$(git -C "$1" config --type=path --get core.hooksPath 2>/dev/null || true)"
+	if [[ -z "${dir}" ]]; then
+		dir="$(git -C "$1" rev-parse --git-path hooks)" || return 1
+	fi
+	sgf_is_absolute "${dir}" || dir="$1/${dir}"
+	printf '%s\n' "${dir}"
+}
+
+# sgf_physical_path <path> : <path> with its symlinks resolved. The path
+# need not exist: the deepest directory that does is resolved and the
+# rest is appended. Fails when that cannot be done by reading names alone
+# (a "." or ".." below the last existing directory, a symlink that leads
+# nowhere).
+sgf_physical_path() {
+	local path="$1" rest="" base
+	while [[ ! -d "${path}" ]]; do
+		[[ ! -L "${path}" ]] || return 1
+		base="$(basename -- "${path}")"
+		case "${base}" in
+		. | .. | /) return 1 ;;
+		esac
+		rest="/${base}${rest}"
+		path="$(dirname -- "${path}")"
+	done
+	path="$(CDPATH='' cd -- "${path}" 2>/dev/null && pwd -P)" || return 1
+	[[ "${path}" != "/" ]] || path=""
+	[[ -n "${path}${rest}" ]] || path="/"
+	printf '%s\n' "${path}${rest}"
+}
+
+# sgf_machine_wide_hooks_dirs : the directories that a core.hooksPath in
+# the user's or the system's git config names with an absolute path (git
+# expands a leading ~), one per line, symlinks resolved. Every repository
+# of this user runs its hooks from there. A relative value is not listed:
+# git resolves it inside each repository.
+sgf_machine_wide_hooks_dirs() {
+	local value
+	{
+		git config --global --includes --type=path --get-all core.hooksPath 2>/dev/null || true
+		git config --system --includes --type=path --get-all core.hooksPath 2>/dev/null || true
+	} | while IFS= read -r value; do
+		if sgf_is_absolute "${value}"; then
+			sgf_physical_path "${value}" || true
+		fi
+	done
+}
+
+# sgf_hooks_dir_is_own <physical path> <repo root> <git dir> <common git dir>
+# (the last three physical too)
+# True when a hooks directory belongs to this repository alone: it lies in
+# the working tree or in the git directory, and it is not the directory
+# that the user's or the system's git config gives to every repository.
+# Everything else is shared: a hook written there would run in every
+# repository that uses the directory. Up to v2.0.0 that was a way to run
+# code of any repository that was cloned (the hook called a script in the
+# working tree). The hook of today calls nothing in a working tree, but
+# a tool should not write into a directory it shares with others.
+sgf_hooks_dir_is_own() {
+	local dir="$1" root="$2" git_dir="$3" common="$4" wide
+	[[ "${dir}" == "${root}" || "${dir}" == "${root}"/* ||
+		"${dir}" == "${git_dir}"/* || "${dir}" == "${common}"/* ]] || return 1
+	while IFS= read -r wide; do
+		[[ "${wide}" != "${dir}" ]] || return 1
+	done < <(sgf_machine_wide_hooks_dirs)
 	return 0
 }
 
