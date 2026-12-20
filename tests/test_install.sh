@@ -241,6 +241,59 @@ test_install_reports_plaintext_tracked_before_adoption() {
 	git commit -q -m "encrypt .env"
 	run "${TOOL}/install.sh"
 	assert_eq "${RC}" "0" "install.sh exit status once the file is encrypted"
+	assert_not_contains "${OUT}" "a SOPS document" "plaintext is no SOPS document"
+}
+
+# A SOPS document in a shape the check refuses (keys both in key_groups
+# and outside it), committed: a fresh clone keeps its ciphertext, and
+# install.sh names it as a SOPS document. git add stores that ciphertext
+# unchanged instead of encrypting it again (it would decrypt to
+# ciphertext), and the repair the report prints stores the plaintext.
+refused_document_in_a_fresh_clone() { # <json|dotenv>
+	local format="$1" oid args
+	if [[ "${format}" == "json" ]]; then
+		args=(--input-type json --output-type binary)
+	else
+		args=(--input-type dotenv --output-type dotenv)
+	fi
+	new_repo origin "${format}"
+	printf 'PW=hunter2\n' >key.secret
+	git add key.secret
+	stored key.secret | hide_a_key "${format}" "${AGE_PUB_B}" >../hidden
+	oid="$(git hash-object -w --no-filters -- ../hidden)"
+	git update-index --cacheinfo "100644,${oid},key.secret"
+	git commit -q --no-verify -m "a key in key_groups"
+	cd ..
+
+	fresh_clone origin clone
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "3" "install.sh exit status (${format})"
+	assert_contains "${OUT}" "key.secret  (index and HEAD)  [" "install.sh names the file (${format})"
+	assert_contains "${OUT}" "a SOPS document in the ${format} format]" "install.sh names it a SOPS document (${format})"
+	assert_contains "${OUT}" "decrypt it in place first:"$'\n'"        sops decrypt --in-place ${args[*]} <file>" "the repair (${format})"
+	assert_eq "$(git hash-object --no-filters -- key.secret)" "${oid}" "the working copy keeps the ciphertext (${format})"
+
+	# git add alone: the blob stays as it is, not encrypted again.
+	run git add --renormalize -- key.secret
+	assert_eq "${RC}" "0" "git add --renormalize (${format})"
+	assert_contains "${OUT}" "holds the SOPS document git holds, in a shape this tool refuses" "the clean filter's note (${format})"
+	assert_eq "$(blob_id key.secret)" "${oid}" "git add does not encrypt the ciphertext again (${format})"
+	assert_eq "$(git status --porcelain)" "" "git status (${format})"
+
+	# The repair the report prints.
+	sops decrypt --in-place "${args[@]}" key.secret
+	git add --renormalize -- key.secret
+	assert_eq "$(plain_of_stored key.secret "${format}")" "PW=hunter2" "the stored version decrypts to the secret (${format})"
+	assert_not_contains "$(stored key.secret)" "${AGE_PUB_B}" "the stored version names the hidden key (${format})"
+	run "${TOOL}/encryption-guard.sh"
+	assert_eq "${RC}" "0" "guard exit status after the repair (${format})"
+}
+
+test_install_names_the_repair_of_a_refused_sops_document() {
+	refused_document_in_a_fresh_clone json
+	cd ..
+	mkdir dotenv && cd dotenv || exit 1
+	refused_document_in_a_fresh_clone dotenv
 }
 
 # The commit holds plaintext, the index already holds ciphertext, and

@@ -85,6 +85,15 @@
 # ║  existed, or from a clone without it). Those are listed, with    ║
 # ║  the command that encrypts them.                                 ║
 # ║                                                                  ║
+# ║  check.sh answers whether a clone is set up right, and changes   ║
+# ║  nothing.                                                        ║
+# ║                                                                  ║
+# ║  Usage:                                                          ║
+# ║    install.sh            set up the repository you are in        ║
+# ║    install.sh --help     print the usage                         ║
+# ║  Any other argument is refused (exit status 1), before anything  ║
+# ║  is written.                                                     ║
+# ║                                                                  ║
 # ║  Exit status:                                                    ║
 # ║    0  filters and hooks are in place, nothing left to do         ║
 # ║    1  the filters were not set up (not a repo, sops missing or   ║
@@ -101,7 +110,9 @@
 # ║       format, not decrypted because sops could not (keys or      ║
 # ║       credentials missing) or because the working copy is        ║
 # ║       reached through a symlink or a hard link, or holding NUL   ║
-# ║       bytes. See the lists printed at the end.                   ║
+# ║       bytes; or a local attributes file has a line that can      ║
+# ║       change which files are encrypted. See the lists printed at ║
+# ║       the end.                                                   ║
 # ║                                                                  ║
 # ║  Requires:                                                       ║
 # ║    - sops >= 3.12.1 on PATH                                      ║
@@ -113,15 +124,42 @@ set -euo pipefail
 
 # Byte-wise pattern matching, whatever the caller's locale is.
 export LC_ALL=C
+# echo prints its arguments as they are, also when the caller exported
+# xpg_echo in BASHOPTS: the messages carry file names with C-style
+# escapes (lib.sh, sgf_quote_name), which echo would turn back into
+# control characters.
+shopt -u xpg_echo
+
+# ── Arguments ────
+# None but --help. Any other is refused before anything is written. Up to
+# v4.0.x this script read no argument at all, so `install.sh --check` set up
+# the repository without a word; a flag of a later release, or a typo,
+# must never do that again.
+usage() {
+	echo "Usage: install.sh [--help]"
+	echo "Sets up the sops git filters, the merge driver and the permission hooks"
+	echo "in the git repository you are in. It takes no other argument."
+	echo "To check a clone without changing it, run check.sh."
+}
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	--help | -h)
+		usage
+		exit 0
+		;;
+	*)
+		echo "install.sh: unknown argument: $1 (nothing was changed)" >&2
+		usage >&2
+		exit 1
+		;;
+	esac
+done
 
 # Physical paths (pwd -P), here and for the repository below: git reports
 # the top level with symlinks resolved, and a path reached through a
 # symlink would never match it.
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 FILTER_SCRIPT="${SCRIPT_DIR}/clean-filter.sh"
-# What git runs, and therefore what is copied under .git/ further down.
-# lib.sh first: the others load it.
-RUNTIME_SCRIPTS="lib.sh clean-filter.sh smudge-filter.sh merge-driver.sh harden-permissions.sh"
 
 # ── Resolve the repository to configure ────
 # The target is the repo the caller is standing in. If the caller is
@@ -178,7 +216,7 @@ if [[ ! -x "${FILTER_SCRIPT}" ]]; then
 	echo "Error: clean filter script not found or not executable: ${FILTER_SCRIPT}" >&2
 	exit 1
 fi
-for runtime_script in ${RUNTIME_SCRIPTS}; do
+for runtime_script in ${SGF_RUNTIME_SCRIPTS}; do
 	if [[ ! -r "${SCRIPT_DIR}/${runtime_script}" ]]; then
 		echo "Error: ${runtime_script} is missing next to install.sh (${SCRIPT_DIR}). Update or re-copy sops-git-filters." >&2
 		exit 1
@@ -236,17 +274,15 @@ esac
 #
 # Git runs these commands through sh, from the top level of the working
 # tree. They are the same in every repository: the path of the tool is
-# no longer part of them.
+# no longer part of them. lib.sh holds them, for check.sh too.
 GIT_COMMON_P="$(CDPATH='' cd -- "${TARGET_ROOT}" && CDPATH='' cd -- "$(git rev-parse --git-common-dir)" && pwd -P)"
 INSTALL_DIR="${GIT_COMMON_P}/sops-git-filters"
-# shellcheck disable=SC2016  # $(...) must reach git's shell unexpanded
-INSTALLED_Q='"$(git rev-parse --git-common-dir)"/sops-git-filters'
-CLEAN_CMD="${INSTALLED_Q}/clean-filter.sh %f"
+CLEAN_CMD="${SGF_CLEAN_CMD}"
 # The smudge command carries the storage format. The smudge filter cannot
 # read it from .sops-filter.conf: in a new working tree git writes ".env"
 # before that file exists.
-SMUDGE_CMD="${INSTALLED_Q}/smudge-filter.sh ${STORE_FORMAT} %f"
-MERGE_CMD="${INSTALLED_Q}/merge-driver.sh %O %A %B %L %P"
+SMUDGE_CMD="$(sgf_smudge_cmd "${STORE_FORMAT}")"
+MERGE_CMD="${SGF_MERGE_CMD}"
 
 # textconv = cat is NOT a mistake. Git materializes textconv temp files
 # through convert_to_working_tree(), i.e. the smudge filter runs FIRST
@@ -254,7 +290,7 @@ MERGE_CMD="${INSTALLED_Q}/merge-driver.sh %O %A %B %L %P"
 # driver git diffs the raw blobs instead (ciphertext gibberish), so
 # `cat` is the switch that flips diffs to the smudged path.
 # (A `sops decrypt` textconv double-decrypts and errors on plaintext.)
-TEXTCONV_CMD="cat"
+TEXTCONV_CMD="${SGF_TEXTCONV_CMD}"
 
 # ── git config helpers (local to the target repo only) ────
 git_cfg() { git -C "${TARGET_ROOT}" config --local "$@"; }
@@ -291,17 +327,12 @@ if [[ -L "${INSTALL_DIR}" ]]; then
 	echo "Error: ${INSTALL_DIR} is a symlink. Remove it and re-run this script." >&2
 	exit 1
 fi
-if [[ "${SCRIPT_DIR}" == "${TARGET_ROOT}"/* ]]; then
-	INSTALL_SOURCE="${SCRIPT_DIR#"${TARGET_ROOT}"/}"
-else
-	INSTALL_SOURCE="${SCRIPT_DIR}"
-fi
-INSTALLED_NOTE="$(printf 'version=%s\nsource=%s\n' "${SGF_VERSION}" "${INSTALL_SOURCE}" && printf x)"
-INSTALLED_NOTE="${INSTALLED_NOTE%x}"
+sgf_installed_note "${SCRIPT_DIR}" "${TARGET_ROOT}"
+INSTALLED_NOTE="${SGF_INSTALLED_NOTE}"
 mkdir -p "${INSTALL_DIR}"
 chmod 700 "${INSTALL_DIR}"
 copy_changed=0
-for runtime_script in ${RUNTIME_SCRIPTS}; do
+for runtime_script in ${SGF_RUNTIME_SCRIPTS}; do
 	if [[ ! -L "${INSTALL_DIR}/${runtime_script}" ]] &&
 		cmp -s "${SCRIPT_DIR}/${runtime_script}" "${INSTALL_DIR}/${runtime_script}" 2>/dev/null &&
 		[[ -x "${INSTALL_DIR}/${runtime_script}" || "${runtime_script}" == "lib.sh" ]]; then
@@ -412,6 +443,16 @@ if [[ -z "$(git_cfg --get core.trustctime 2>/dev/null || true)" ]]; then
 	echo "Set core.trustctime=false (a chmod of a secret is not a local change)."
 fi
 
+# ── Attribute lines that no commit carries ────
+# A line such as ".env -filter" in .git/info/attributes keeps git from
+# running the filter on that path: `git add` stages the plaintext, and
+# the walk below does not list the file at all. The guard blocks every
+# commit while such a line is there (sgf_attribute_overrides, lib.sh).
+# Found here, reported at the end with exit status 3; a file that cannot
+# be read counts as well (its message comes now).
+ATTRIBUTES_UNREADABLE=0
+ATTRIBUTE_OVERRIDES="$(sgf_attribute_overrides "${TARGET_ROOT}" install.sh)" || ATTRIBUTES_UNREADABLE=1
+
 # ── Re-smudge pass: heal files checked out before setup ────
 # On a fresh clone the filters are not yet in .git/config, so SOPS-
 # managed files land in the working tree as raw ciphertext. Decrypt
@@ -440,6 +481,11 @@ while IFS= read -r -d '' record; do
 	[[ "${path}" != "${previous_path}" ]] || continue
 	previous_path="${path}"
 	FOUND_ANY=1
+	# The name as the messages print it: one with a control character as
+	# git prints it (lib.sh), so that it cannot forge a line of the report
+	# or a terminal escape.
+	sgf_quote_name "${path}"
+	shown="${REPLY}"
 	f="${TARGET_ROOT}/${path}"
 
 	index_mode="${record%% *}"
@@ -464,10 +510,10 @@ while IFS= read -r -d '' record; do
 	# Encrypted in the other storage format (a format change that is not
 	# finished) is its own case: it needs re-encrypting.
 	if sgf_blob_is_sops_doc "${OTHER_FORMAT}" "${index_sha}" "${TARGET_ROOT}"; then
-		OTHER_FORMAT_IN_GIT="${OTHER_FORMAT_IN_GIT}   - ${path}"$'\n'
+		OTHER_FORMAT_IN_GIT="${OTHER_FORMAT_IN_GIT}   - ${shown}"$'\n'
 		if [[ "${head_plain}" -eq 1 ]]; then
 			why="$(sgf_blob_problem "${STORE_FORMAT}" "${head_sha}" "${TARGET_ROOT}")"
-			PLAINTEXT_IN_GIT="${PLAINTEXT_IN_GIT}   - ${path}  (HEAD)${why:+  [${why}]}"$'\n'
+			PLAINTEXT_IN_GIT="${PLAINTEXT_IN_GIT}   - ${shown}  (HEAD)${why:+  [${why}]}"$'\n'
 		fi
 		continue
 	fi
@@ -485,7 +531,7 @@ while IFS= read -r -d '' record; do
 	fi
 	if [[ -n "${where}" ]]; then
 		# In brackets: what the check found (a line or a key, never a value).
-		PLAINTEXT_IN_GIT="${PLAINTEXT_IN_GIT}   - ${path}  (${where})${why:+  [${why}]}"$'\n'
+		PLAINTEXT_IN_GIT="${PLAINTEXT_IN_GIT}   - ${shown}  (${where})${why:+  [${why}]}"$'\n'
 		# Nothing to decrypt when the index version is not ciphertext.
 		[[ "${where}" == "HEAD" ]] || continue
 	fi
@@ -518,7 +564,7 @@ while IFS= read -r -d '' record; do
 	# change). The file is left as it is and listed at the end.
 	if sgf_through_symlink "${TARGET_ROOT}" "${path}" ||
 		[[ -n "$(find "${f}" -prune -links +1 2>/dev/null)" ]]; then
-		THROUGH_A_LINK="${THROUGH_A_LINK}   - ${path}"$'\n'
+		THROUGH_A_LINK="${THROUGH_A_LINK}   - ${shown}"$'\n'
 		continue
 	fi
 
@@ -535,7 +581,7 @@ while IFS= read -r -d '' record; do
 		sops decrypt ${DECRYPT_ARGS} --filename-override "${path}" 2>"${decrypt_stderr}" |
 		sgf_cat_counting_nuls) && sgf_split_counted; then
 		if [[ "${SGF_NUL_COUNT}" != "0" ]]; then
-			HOLDS_NUL_BYTES="${HOLDS_NUL_BYTES}   - ${path}"$'\n'
+			HOLDS_NUL_BYTES="${HOLDS_NUL_BYTES}   - ${shown}"$'\n'
 			continue
 		fi
 		printf '%s' "${SGF_CONTENT}" >"${f}"
@@ -545,10 +591,10 @@ while IFS= read -r -d '' record; do
 		# the clean filter (which reuses the identical blob) and records
 		# fresh stat data, so `git status` is clean again.
 		git -C "${TARGET_ROOT}" update-index -- "${path}" 2>/dev/null ||
-			echo "⚠  Could not refresh index stat for ${path}; run: git add -- $(sgf_paste_pathspec "${TARGET_ROOT}/${path}")" >&2
-		echo "Re-smudged ${path} (was raw ciphertext from a pre-setup checkout)."
+			echo "⚠  Could not refresh index stat for ${shown}; run: git add -- $(sgf_paste_pathspec "${TARGET_ROOT}/${path}")" >&2
+		echo "Re-smudged ${shown} (was raw ciphertext from a pre-setup checkout)."
 	else
-		STILL_ENCRYPTED="${STILL_ENCRYPTED}   - ${path}"$'\n'
+		STILL_ENCRYPTED="${STILL_ENCRYPTED}   - ${shown}"$'\n'
 		# For the hint at the end: the kinds of key these files name.
 		for key_type in $(git -C "${TARGET_ROOT}" cat-file blob "${index_sha}" | sgf_doc_key_types); do
 			case " ${STILL_ENCRYPTED_KEY_TYPES} " in
@@ -559,7 +605,7 @@ while IFS= read -r -d '' record; do
 	fi
 done < <(sgf_ls_managed "${TARGET_ROOT}")
 
-if [[ "${FOUND_ANY}" -eq 0 ]]; then
+if [[ "${FOUND_ANY}" -eq 0 && -z "${ATTRIBUTE_OVERRIDES}" ]]; then
 	echo "Note: no tracked files carry 'filter=sops' in .gitattributes yet." >&2
 	echo "Add lines like:  .env filter=sops diff=sops -text" >&2
 fi
@@ -593,30 +639,13 @@ fi
 # above), found when the hook runs, like the filter commands: nothing in
 # the working tree is executed, and the same hook text fits every
 # repository and every worktree.
-HOOK_MARKER="# managed by sops-git-filters (secret file permissions)"
-HOOK_NAMES="post-checkout post-merge post-rewrite post-applypatch post-commit"
+HOOK_MARKER="${SGF_HOOK_MARKER}"
+HOOK_NAMES="${SGF_HOOK_NAMES}"
 
-# hook_text <hook name> : the hook this script writes
+# hook_text <hook name> : the hook this script writes (lib.sh, where
+# check.sh compares a hook with it too)
 hook_text() {
-	cat <<EOF
-#!/usr/bin/env bash
-${HOOK_MARKER}
-#
-# $1: git cannot store mode 0600, so a command that writes a
-# SOPS-managed file again (through the smudge filter) leaves it with
-# the caller's umask (0644 by default). Re-tighten every filter=sops file.
-#
-# Generated by install.sh. It runs the copy of harden-permissions.sh that
-# install.sh put under the git directory, not a file of the working tree.
-# Delete it to opt out; re-running install.sh restores it.
-set -u
-root="\$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
-common="\$(git rev-parse --git-common-dir 2>/dev/null)" || exit 0
-HARDEN="\${common}/sops-git-filters/harden-permissions.sh"
-[ -x "\${HARDEN}" ] || exit 0
-"\${HARDEN}" --root "\${root}" --quiet || true
-exit 0
-EOF
+	sgf_hook_text "$1"
 }
 
 # hook_text_2_1 <hook name> <the HARDEN=... line> : the hook that install.sh
@@ -688,63 +717,12 @@ is_generated_hook() {
 		"${content}" == "$(hook_text_until_2_0 "${name}" "${assign}" && printf x)" ]]
 }
 
-# physical_path <path> : <path> with its symlinks resolved. The path need
-# not exist: the deepest directory that does is resolved and the rest is
-# appended. Fails when that cannot be done by reading names alone (a "."
-# or ".." below the last existing directory, a symlink that leads nowhere).
-physical_path() {
-	local path="$1" rest="" base
-	while [[ ! -d "${path}" ]]; do
-		[[ ! -L "${path}" ]] || return 1
-		base="$(basename -- "${path}")"
-		case "${base}" in
-		. | .. | /) return 1 ;;
-		esac
-		rest="/${base}${rest}"
-		path="$(dirname -- "${path}")"
-	done
-	path="$(CDPATH='' cd -- "${path}" 2>/dev/null && pwd -P)" || return 1
-	[[ "${path}" != "/" ]] || path=""
-	[[ -n "${path}${rest}" ]] || path="/"
-	printf '%s\n' "${path}${rest}"
-}
-
-# machine_wide_hooks_dirs : the directories that a core.hooksPath in the
-# user's or the system's git config names with an absolute path (git
-# expands a leading ~), one per line, symlinks resolved. Every repository
-# of this user runs its hooks from there. A relative value is not listed:
-# git resolves it inside each repository.
-machine_wide_hooks_dirs() {
-	local value
-	{
-		git config --global --includes --type=path --get-all core.hooksPath 2>/dev/null || true
-		git config --system --includes --type=path --get-all core.hooksPath 2>/dev/null || true
-	} | while IFS= read -r value; do
-		if sgf_is_absolute "${value}"; then
-			physical_path "${value}" || true
-		fi
-	done
-}
-
 GIT_DIR_P="$(CDPATH='' cd -- "$(git -C "${TARGET_ROOT}" rev-parse --absolute-git-dir)" && pwd -P)"
 
-# hooks_dir_is_own <physical path>
-# True when a hooks directory belongs to this repository alone: it lies in
-# the working tree or in the git directory, and it is not the directory
-# that the user's or the system's git config gives to every repository.
-# Everything else is shared: a hook written there would run in every
-# repository that uses the directory. Up to v2.0.0 that was a way to run
-# code of any repository that was cloned (the hook called a script in the
-# working tree). The hook of today calls nothing in a working tree, but
-# a tool should not write into a directory it shares with others.
+# hooks_dir_is_own <physical path> : the directory belongs to this
+# repository alone (sgf_hooks_dir_is_own in lib.sh)
 hooks_dir_is_own() {
-	local dir="$1" wide
-	[[ "${dir}" == "${TARGET_ROOT}" || "${dir}" == "${TARGET_ROOT}"/* ||
-		"${dir}" == "${GIT_DIR_P}"/* || "${dir}" == "${GIT_COMMON_P}"/* ]] || return 1
-	while IFS= read -r wide; do
-		[[ "${wide}" != "${dir}" ]] || return 1
-	done < <(machine_wide_hooks_dirs)
-	return 0
+	sgf_hooks_dir_is_own "$1" "${TARGET_ROOT}" "${GIT_DIR_P}" "${GIT_COMMON_P}"
 }
 
 # remove_generated_hooks <shared hooks directory>
@@ -773,19 +751,9 @@ remove_generated_hooks() {
 	done
 }
 
-# core.hooksPath wins over $GIT_DIR/hooks when it is set. It is a pathname
-# value, so read it with --type=path (git >= 2.18): git expands a leading
-# ~ itself, and without this a "~/.githooks" setting would be treated as a
-# relative path inside the repo.
-HOOKS_DIR="$(git -C "${TARGET_ROOT}" config --type=path --get core.hooksPath 2>/dev/null || true)"
-if [[ -z "${HOOKS_DIR}" ]]; then
-	HOOKS_DIR="$(git -C "${TARGET_ROOT}" rev-parse --git-path hooks)"
-fi
-# C:/... on Windows is absolute too (lib.sh): taken for a relative path,
-# a machine-wide ~/.githooks was a directory inside this repository, and
-# the hooks went there, where git never runs them.
-sgf_is_absolute "${HOOKS_DIR}" || HOOKS_DIR="${TARGET_ROOT}/${HOOKS_DIR}"
-HOOKS_DIR_P="$(physical_path "${HOOKS_DIR}" || true)"
+# core.hooksPath, or $GIT_DIR/hooks (lib.sh).
+HOOKS_DIR="$(sgf_hooks_dir "${TARGET_ROOT}")"
+HOOKS_DIR_P="$(sgf_physical_path "${HOOKS_DIR}" || true)"
 HOOKS_DIR_OWN=0
 if [[ -n "${HOOKS_DIR_P}" ]] && hooks_dir_is_own "${HOOKS_DIR_P}"; then
 	HOOKS_DIR_OWN=1
@@ -800,7 +768,7 @@ SEEN_HOOKS_DIRS=""
 while IFS= read -r candidate; do
 	[[ -n "${candidate}" ]] || continue
 	sgf_is_absolute "${candidate}" || candidate="${TARGET_ROOT}/${candidate}"
-	candidate_p="$(physical_path "${candidate}" || true)"
+	candidate_p="$(sgf_physical_path "${candidate}" || true)"
 	[[ -n "${candidate_p}" ]] || continue
 	case "${SEEN_HOOKS_DIRS}" in
 	*"|${candidate_p}|"*) continue ;;
@@ -893,6 +861,40 @@ fi
 # left to do.
 ATTENTION=0
 
+# A line that can take the filter off a path: the lists below may miss
+# that path, so this comes first.
+if [[ -n "${ATTRIBUTE_OVERRIDES}" || "${ATTRIBUTES_UNREADABLE}" -eq 1 ]]; then
+	{
+		echo ""
+		echo "========================================================"
+		echo " ATTRIBUTE LINES THAT NO COMMIT CARRIES"
+		echo "========================================================"
+		echo ""
+		if [[ -n "${ATTRIBUTE_OVERRIDES}" ]]; then
+			echo " These lines set the filter attribute, or a macro that can, in a file"
+			echo " that no commit carries:"
+			echo ""
+			printf '%s\n' "${ATTRIBUTE_OVERRIDES}" | sed 's/^/   /'
+			echo ""
+			echo " git add obeys them and may stage a secret in plaintext, and this"
+			echo " script does not see a file they take the filter off. The"
+			echo " encryption guard blocks every commit while they are there."
+			echo ""
+			echo " To fix: remove those lines; what a path needs belongs in .gitattributes,"
+			echo " in a commit. Then re-run this script, and re-stage the secrets:"
+			echo "   git add --renormalize -- <files>"
+		fi
+		if [[ "${ATTRIBUTES_UNREADABLE}" -eq 1 ]]; then
+			echo " An attributes file that git reads too could not be read (the"
+			echo " message is above), so its lines were not checked. The encryption"
+			echo " guard blocks every commit until it can read it. Make it readable"
+			echo " and re-run this script."
+		fi
+		echo "========================================================"
+	} >&2
+	ATTENTION=1
+fi
+
 if [[ -n "${OTHER_FORMAT_IN_GIT}" ]]; then
 	{
 		echo ""
@@ -933,6 +935,7 @@ if [[ -n "${PLAINTEXT_IN_GIT}" ]]; then
 		echo ""
 		echo " To fix:"
 		echo "   1. Encrypt them:  git add --renormalize -- <file>   then commit."
+		sgf_decrypt_first "${PLAINTEXT_IN_GIT}" "      "
 		echo "   2. Rotate those secrets. The plaintext stays in the history of"
 		echo "      every clone and of the remote."
 		echo "========================================================"

@@ -138,6 +138,94 @@ write_sops_yaml() {
 	} >.sops.yaml
 }
 
+# ── PGP keys (gpg) ────
+# pgp_setup : for a test with PGP keys. Skips the test where gpg is
+# missing. Otherwise it makes two throwaway keys without a passphrase in
+# a GnuPG home of the test's own, exports it as GNUPGHOME, and sets
+# PGP_FP_A and PGP_FP_B to their fingerprints. When the test ends, its
+# gpg-agent (and any other daemon of gpg) is stopped and the home is
+# removed (pgp_cleanup, an EXIT trap: each test runs in a subshell).
+#
+# The homes sit in a short directory of /tmp, not in the test's
+# directory: gpg-agent makes its sockets in the home, and the path of a
+# socket has room for 104 bytes on macOS, fewer than the test's
+# directory has there ("File name too long").
+#
+# Git Bash on Windows: the gpg of Git for Windows is an MSYS program, and
+# sops and git are not. MSYS hands GNUPGHOME to them in Windows form
+# (C:/Users/...), sops passes it on to gpg, and gpg takes it for a path
+# relative to the current directory. MSYS2_ENV_CONV_EXCL keeps it as it
+# is; elsewhere the variable means nothing.
+PGP_ROOT=""
+pgp_setup() {
+	local tool
+	for tool in gpg gpgconf; do
+		command -v "${tool}" >/dev/null 2>&1 || skip "${tool} is not installed: the PGP tests need gpg and gpgconf"
+	done
+	PGP_ROOT="$(mktemp -d /tmp/sgf-gpg.XXXXXX)"
+	trap pgp_cleanup EXIT
+	export MSYS2_ENV_CONV_EXCL=GNUPGHOME
+	GNUPGHOME="$(pgp_home main)"
+	export GNUPGHOME
+	PGP_FP_A="$(pgp_new_key a)"
+	PGP_FP_B="$(pgp_new_key b)"
+}
+
+# Where /run/user exists (Linux), gpg puts the sockets of a home there,
+# in a directory of their own: --remove-socketdir removes it, and
+# leaves a socket directory that is the home alone.
+pgp_cleanup() {
+	local home
+	for home in "${PGP_ROOT}"/*; do
+		[[ -d "${home}" ]] || continue
+		GNUPGHOME="${home}" gpgconf --kill all >/dev/null 2>&1 || true
+		GNUPGHOME="${home}" gpgconf --remove-socketdir >/dev/null 2>&1 || true
+	done
+	rm -rf "${PGP_ROOT}"
+}
+
+# pgp_home <name> [fingerprint...] : print the path of a new GnuPG home
+# <name>. Once GNUPGHOME is set, the new home holds its public keys and
+# the secret keys named: what a teammate who lacks a key has.
+pgp_home() {
+	local home="${PGP_ROOT}/$1" fp
+	shift
+	# Not mkdir -m: where the file system keeps no Unix modes (Windows) it
+	# fails to set them.
+	(umask 077 && mkdir "${home}")
+	if [[ -n "${GNUPGHOME:-}" ]]; then
+		gpg --batch --export | GNUPGHOME="${home}" gpg --batch --quiet --import
+		for fp in "$@"; do
+			gpg --batch --export-secret-keys "${fp}" | GNUPGHOME="${home}" gpg --batch --quiet --import
+		done
+	fi
+	printf '%s\n' "${home}"
+}
+
+# pgp_new_key <name> : a key without a passphrase in GNUPGHOME, an
+# ed25519 primary key and a cv25519 subkey to encrypt (fast to make, and
+# known to gpg 2.2 and later). Prints its fingerprint.
+pgp_new_key() {
+	local uid="sgf test $1 <$1@example.invalid>" out fp
+	out="$(gpg --batch --passphrase '' --quick-gen-key "${uid}" ed25519 cert never 2>&1)" ||
+		fail "gpg cannot make a key: ${out}"
+	# stderr: the note that gpg checks its trust database
+	fp="$(gpg --batch --with-colons --list-keys "<$1@example.invalid>" 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')"
+	[[ -n "${fp}" ]] || fail "gpg made no key for ${uid}"
+	out="$(gpg --batch --passphrase '' --quick-add-key "${fp}" cv25519 encr never 2>&1)" ||
+		fail "gpg cannot add a subkey: ${out}"
+	printf '%s\n' "${fp}"
+}
+
+# write_pgp_sops_yaml <fingerprint...> : catch-all rule, one key group
+# with these PGP keys
+write_pgp_sops_yaml() {
+	{
+		printf 'creation_rules:\n  - path_regex: .*\n    key_groups:\n      - pgp:\n'
+		printf '          - %s\n' "$@"
+	} >.sops.yaml
+}
+
 # git_init <dir> : a new repository whose first branch is main. Not only
 # through init.defaultBranch (sgf_test_setup): that came with git 2.28,
 # and older git names the branch master.
@@ -268,6 +356,20 @@ plain_of_stored() {
 	fi
 }
 
+# hide_a_key <json|dotenv> <age recipient>   (a document sops wrote, on stdin)
+# The document with one more key, in key_groups next to the lists sops
+# wrote: a shape sops never writes, and in which it reads the lists only
+# (lib.sh, SGF_AWK_META). sops still decrypts it with the keys it had.
+hide_a_key() {
+	if [[ "$1" == "json" ]]; then
+		awk -v kg='"key_groups": [{"age": [{"recipient": "'"$2"'", "enc": "x"}]}],' \
+			'{ print } /"sops": \{$/ { print kg }'
+	else
+		cat
+		printf 'sops_key_groups__list_0__map_age__list_0__map_enc=x\nsops_key_groups__list_0__map_age__list_0__map_recipient=%s\n' "$2"
+	fi
+}
+
 # swap <old> <new>   (text on stdin) : the first <old> becomes <new>, as text
 swap() {
 	awk -v old="$1" -v new="$2" '!done && (i = index($0, old)) {
@@ -275,6 +377,20 @@ swap() {
 		done = 1
 	}
 	{ print }'
+}
+
+# shown_name <name> : the name as the scripts print it: as git prints it
+# (double quotes, C-style escapes) when it holds a control character, else
+# as it is (sgf_quote_name in lib.sh). Git's form comes from git itself,
+# from the repository at hand.
+shown_name() {
+	local out
+	if [[ "$1" == *[[:cntrl:]]* ]]; then
+		out="$(git -c core.quotepath=off check-attr filter -- "$1")" || return 1
+		printf '%s' "${out%: filter: *}"
+	else
+		printf '%s' "$1"
+	fi
 }
 
 blob_id() { # <path> : object id of the index entry

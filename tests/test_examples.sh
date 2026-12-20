@@ -80,7 +80,7 @@ test_examples_gitattributes_end_to_end() {
 # "## Unreleased", if there is one). A copy that a release missed sends
 # users to the tag before it.
 test_examples_name_the_version_of_lib_sh() {
-	local version check file prefix tags changelog heading
+	local version check file prefix tags changelog heading ci_tag
 	version="$(sed -n 's/^SGF_VERSION="\(.*\)"$/\1/p' "${SGF_TOOL_DIR}/lib.sh")"
 	[[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "SGF_VERSION in lib.sh: [${version}]"
 
@@ -90,6 +90,17 @@ test_examples_name_the_version_of_lib_sh() {
 		# The whole word after the prefix: v4.0.1-rc1 is another tag.
 		tags="$(grep -Eo -- "${prefix}v[^[:space:]\"']+" "${SGF_TOOL_DIR}/${file}" | sed "s/^${prefix}//" | sort -u)"
 		assert_eq "${tags}" "v${version}" "the tags that ${file} names after '${prefix}'"
+	done
+
+	# The README's examples of the guard in CI name the action, which came
+	# with v4.1.0: before that release they name v4.1.0.
+	ci_tag="v${version}"
+	case "${version}" in
+	[0-3].* | 4.0.*) ci_tag=v4.1.0 ;;
+	esac
+	for prefix in "sops-git-filters@" "--branch "; do
+		tags="$(grep -Eo -- "${prefix}v[^[:space:]\"']+" "${SGF_TOOL_DIR}/README.md" | sed "s/^${prefix}//" | sort -u)"
+		assert_eq "${tags}" "${ci_tag}" "the tags that README.md names after '${prefix}'"
 	done
 
 	# The newest section but "## Unreleased": its heading, then its text.
