@@ -185,6 +185,41 @@ quoted_names_in_messages() {
 	assert_not_contains "${OUT}" $'\033' "guard"
 }
 
+# harden-permissions.sh runs without lib.sh: when it cannot chmod a file
+# whose name holds a control character, it prints that character as "?".
+# A name with a backslash and digits stays as it is, also when the caller
+# exports xpg_echo in BASHOPTS. A stand-in chmod fails.
+#
+# harden_names_in_messages [<VAR=value>...] : the checks, with these
+# variables in the environment of harden-permissions.sh
+harden_names_in_messages() {
+	local ctrl=$'red\033[31m\nline.secret' lit='lit\033[32m.secret' name oid
+	index_takes "${ctrl}" "${lit}"
+	[[ ${#REFUSED[@]} -eq 0 ]] || skip "git takes no index entry named $(printf '%q ' "${REFUSED[@]}")"
+	new_repo repo
+	oid="$(printf 'A=1\n' | git hash-object -w --stdin)"
+	for name in "${ctrl}" "${lit}"; do
+		printf 'A=1\n' >"${name}" 2>/dev/null || skip "the file system takes no file named $(printf '%q' "${name}")"
+		git update-index --add --cacheinfo "100644,${oid},${name}"
+	done
+	stub ../bin chmod <<'STUB'
+exit 1
+STUB
+	run env "$@" PATH="$(pwd)/../bin:${PATH}" "${TOOL}/harden-permissions.sh"
+	assert_eq "${RC}" "1" "harden-permissions.sh exit status"
+	assert_contains "${OUT}" "Could not chmod 600 red?[31m?line.secret"$'\n' "harden-permissions.sh"
+	assert_contains "${OUT}" "Could not chmod 600 lit\\033[32m.secret"$'\n' "harden-permissions.sh"
+	assert_not_contains "${OUT}" $'\033' "harden-permissions.sh"
+}
+
+test_harden_permissions_shows_a_control_character_as_a_question_mark() {
+	harden_names_in_messages
+}
+
+test_harden_permissions_names_stay_as_they_are_with_xpg_echo() {
+	harden_names_in_messages BASHOPTS=xpg_echo
+}
+
 test_names_with_control_characters_are_quoted_in_messages() {
 	quoted_names_in_messages
 }
