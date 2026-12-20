@@ -60,6 +60,11 @@ set -euo pipefail
 
 # Byte-wise pattern matching, whatever the caller's locale is.
 export LC_ALL=C
+# echo prints its arguments as they are, also when the caller exported
+# xpg_echo in BASHOPTS: the messages carry file names with C-style
+# escapes (lib.sh, sgf_quote_name), which echo would turn back into
+# control characters.
+shopt -u xpg_echo
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ ! -r "${SCRIPT_DIR}/lib.sh" ]]; then
@@ -190,19 +195,19 @@ key_changes() {
 	}'
 }
 
-# check_entry <object id> <path> <copy> : --check for one copy. sops
+# check_entry <object id> <shown name> <copy> : --check for one copy. sops
 # runs without --yes and reads /dev/null, so it stops at its question
 # when the keys differ. Exit status 0 of sops, with no list of changes
 # and the copy as it was: the keys are those of .sops.yaml. A list of
 # changes, or a copy that changed: they differ. Anything else: sops
 # could not check the file. --yes is never passed here.
 check_entry() {
-	local oid="$1" path="$2" copy="$3" output status=0 after
+	local oid="$1" shown="$2" copy="$3" output status=0 after
 	output="$(sops --config "${WORK}/.sops.yaml" updatekeys --input-type "${STORE_FORMAT}" "${copy}" </dev/null 2>&1)" || status=$?
 	after="$(git hash-object --no-filters -- "${copy}" 2>/dev/null)" || after=""
 	case "${output}" in
 	*"${CHANGES_HEADER}"*)
-		echo "differs  ${path}"
+		echo "differs  ${shown}"
 		printf '%s\n' "${output}" | key_changes
 		differ=$((differ + 1))
 		;;
@@ -210,11 +215,13 @@ check_entry() {
 		if [[ "${status}" -eq 0 && "${after}" == "${oid}" ]]; then
 			unchanged=$((unchanged + 1))
 		elif [[ "${status}" -eq 0 && -n "${after}" ]]; then
-			echo "differs  ${path}: sops updatekeys changed the copy without asking"
+			echo "differs  ${shown}: sops updatekeys changed the copy without asking"
 			differ=$((differ + 1))
 		else
-			echo "FAILED  ${path}: sops updatekeys could not check it, and said:" >&2
-			printf '%s\n' "${output}" | sed 's/^/          /' >&2
+			echo "FAILED  ${shown}: sops updatekeys could not check it, and said:" >&2
+			# As below: the raw name of the copy, with "?" for a control
+			# character.
+			printf '%s\n' "${output}" | sed 's/[[:cntrl:]]/?/g; s/^/          /' >&2
 			failed=$((failed + 1))
 		fi
 		;;
@@ -226,48 +233,54 @@ check_entry() {
 # writes is checked by hand: a file counts as re-keyed only when git
 # really took the new version.
 rekey_entry() {
-	local mode="$1" oid="$2" stage="$3" path="$4" copy new_oid output
+	local mode="$1" oid="$2" stage="$3" path="$4" shown copy new_oid output
+	# The name as the messages print it (lib.sh).
+	sgf_quote_name "${path}"
+	shown="${REPLY}"
 	case "${mode}:${stage}" in
 	120000:* | 160000:*) ;; # symlink or submodule: never filtered
 	*:0)
 		copy="${WORK}/${path}"
 		if ! mkdir -p "$(dirname "${copy}")" ||
 			! git cat-file blob "${oid}" >"${copy}"; then
-			echo "FAILED  ${path}: could not copy the stored version (see the message above)" >&2
+			echo "FAILED  ${shown}: could not copy the stored version (see the message above)" >&2
 			failed=$((failed + 1))
 		elif ! sgf_blob_is_sops_doc "${STORE_FORMAT}" "${oid}"; then
-			echo "FAILED  ${path}: the stored version is not a SOPS document in the ${STORE_FORMAT} format (run install.sh for details)" >&2
+			echo "FAILED  ${shown}: the stored version is not a SOPS document in the ${STORE_FORMAT} format (run install.sh for details)" >&2
 			failed=$((failed + 1))
 		elif [[ "${MODE}" == check ]]; then
-			check_entry "${oid}" "${path}" "${copy}"
+			check_entry "${oid}" "${shown}" "${copy}"
 		elif ! output="$(sops --config "${WORK}/.sops.yaml" updatekeys --yes --input-type "${STORE_FORMAT}" "${copy}" 2>&1)"; then
-			echo "FAILED  ${path}: sops updatekeys said:" >&2
-			printf '%s\n' "${output}" | sed 's/^/          /' >&2
+			echo "FAILED  ${shown}: sops updatekeys said:" >&2
+			# sops names the copy it was given, with the raw name in its path:
+			# its control characters become "?" (an ESC would reach the
+			# terminal), and every line stays indented under this one.
+			printf '%s\n' "${output}" | sed 's/[[:cntrl:]]/?/g; s/^/          /' >&2
 			failed=$((failed + 1))
 		elif ! new_oid="$(git hash-object --no-filters -- "${copy}")"; then
-			echo "FAILED  ${path}: could not read what sops updatekeys wrote (see the message above)" >&2
+			echo "FAILED  ${shown}: could not read what sops updatekeys wrote (see the message above)" >&2
 			failed=$((failed + 1))
 		elif [[ "${new_oid}" == "${oid}" ]]; then
 			unchanged=$((unchanged + 1))
 		elif ! sgf_is_sops_doc "${STORE_FORMAT}" "$(cat "${copy}")"; then
-			echo "FAILED  ${path}: sops updatekeys returned something that is not a SOPS document" >&2
+			echo "FAILED  ${shown}: sops updatekeys returned something that is not a SOPS document" >&2
 			failed=$((failed + 1))
 		elif [[ "${MODE}" == dry-run ]]; then
-			echo "would re-key  ${path}"
+			echo "would re-key  ${shown}"
 			printf '%s\n' "${output}" | key_changes
 			rekeyed=$((rekeyed + 1))
 		elif git hash-object -w --no-filters -- "${copy}" >/dev/null &&
 			git update-index --cacheinfo "${mode}" "${new_oid}" "${path}"; then
-			echo "re-keyed  ${path}"
+			echo "re-keyed  ${shown}"
 			printf '%s\n' "${output}" | key_changes
 			rekeyed=$((rekeyed + 1))
 		else
-			echo "FAILED  ${path}: git could not stage the re-keyed version (see the message above); the index still holds the old one" >&2
+			echo "FAILED  ${shown}: git could not stage the re-keyed version (see the message above); the index still holds the old one" >&2
 			failed=$((failed + 1))
 		fi
 		;;
 	*)
-		echo "FAILED  ${path}: unmerged (conflict in progress); resolve it first" >&2
+		echo "FAILED  ${shown}: unmerged (conflict in progress); resolve it first" >&2
 		failed=$((failed + 1))
 		;;
 	esac
