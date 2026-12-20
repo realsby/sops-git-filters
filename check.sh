@@ -35,13 +35,15 @@
 # ║  (harden-permissions.sh).                                        ║
 # ║                                                                  ║
 # ║  Output, on stdout: one line per check, which starts with ok,    ║
-# ║  warn or FAIL and the name of the check, with what to do on the  ║
-# ║  lines under it. A warning is something install.sh does not      ║
-# ║  change either (a hook of another tool, a shared hooks           ║
-# ║  directory). The last line is for a program:                     ║
+# ║  warn, FAIL or error (it could not finish) and the name of the   ║
+# ║  check, with what to do on the lines under it. A warning is      ║
+# ║  something install.sh does not change either (a hook of another  ║
+# ║  tool, a shared hooks directory). The last line is for a         ║
+# ║  program:                                                        ║
 # ║    result: ok                                                    ║
 # ║    result: warn <check>...                                       ║
 # ║    result: fail <check>...                                       ║
+# ║    result: error <check>...  (a check could not finish)          ║
 # ║                                                                  ║
 # ║  Usage:                                                          ║
 # ║    check.sh [--help]                                             ║
@@ -50,8 +52,9 @@
 # ║    0  set up right (with or without warnings)                    ║
 # ║    1  at least one check failed; the lines under it say what to  ║
 # ║       do (usually: run install.sh)                               ║
-# ║    2  the check could not run (not a repository, an unknown      ║
-# ║       argument, lib.sh missing, an unexpected error)             ║
+# ║    2  the check could not run or finish (not a repository, an    ║
+# ║       unknown argument, lib.sh missing, a file git reads that    ║
+# ║       cannot be read, an unexpected error), and none failed      ║
 # ╚══════════════════════════════════════════════════════════════════╝
 
 set -euo pipefail
@@ -122,9 +125,11 @@ GIT_DIR_P="$(CDPATH='' cd -- "$(git -C "${TARGET_ROOT}" rev-parse --absolute-git
 INSTALL_DIR="${GIT_COMMON_P}/sops-git-filters"
 
 # ── Output ────
-# report <ok|warn|FAIL> <check> <text> [<line under it>...]
+# report <ok|warn|FAIL|error> <check> <text> [<line under it>...]
+# "error": the check could not finish, so it has no answer.
 FAILED=""
 WARNED=""
+ERRORS=""
 report() {
 	local status="$1" name="$2" text="$3" line
 	shift 3
@@ -135,6 +140,7 @@ report() {
 	case "${status}" in
 	FAIL) FAILED="${FAILED} ${name}" ;;
 	warn) WARNED="${WARNED} ${name}" ;;
+	error) ERRORS="${ERRORS} ${name}" ;;
 	esac
 }
 
@@ -373,7 +379,9 @@ if [[ -n "${ATTR_SOURCE}" ]]; then
 	ATTR_SOURCE="${ATTR_SOURCE}: git add takes the attributes from that tree, not from .gitattributes"
 fi
 if [[ "${attributes_status}" -ne 0 ]]; then
-	report FAIL attributes "cannot tell: an attributes file git reads cannot be read" "${LINES[@]}" \
+	# No answer: an attributes file, or the .gitattributes of the index,
+	# could not be read (the message says which).
+	report error attributes "could not finish: an attributes file could not be read" "${LINES[@]}" \
 		"The encryption guard blocks every commit until it can read it." ${ATTR_SOURCE:+"${ATTR_SOURCE}"}
 elif [[ -n "${ATTRIBUTES}" ]]; then
 	report FAIL attributes "a file that no commit carries can change which files are encrypted" "${LINES[@]}" \
@@ -387,10 +395,16 @@ else
 fi
 
 # ── The line for a program ────
+# A failed check is an answer: 1, whatever else could not finish. Without
+# one, a check that could not finish leaves the question open: 2.
 CHECK_DONE=1
 if [[ -n "${FAILED}" ]]; then
 	echo "result: fail${FAILED}"
 	exit 1
+fi
+if [[ -n "${ERRORS}" ]]; then
+	echo "result: error${ERRORS}"
+	exit 2
 fi
 if [[ -n "${WARNED}" ]]; then
 	echo "result: warn${WARNED}"

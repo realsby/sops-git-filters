@@ -382,6 +382,37 @@ test_check_install_and_preflight_name_local_attribute_lines() {
 	assert_eq "${RC}" "0" "check.sh exit status without the line"
 }
 
+# A check that could not finish has no answer: exit status 2, not 1,
+# which says that the clone is set up wrong (unless another check failed).
+test_check_attributes_it_cannot_read() {
+	new_repo repo
+	local info
+	info="$(git rev-parse --git-path info/attributes)"
+	mkdir -p "$(dirname "${info}")"
+	printf '*.bin binary\n' >"${info}"
+	# git cannot read the .gitattributes of the index, which the check
+	# needs for the macros it defines.
+	stub ../fakebin git <<'STUB'
+case " $* " in
+*" cat-file blob "*)
+	echo "fatal: simulated failure" >&2
+	exit 128
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/check.sh"
+	assert_eq "${RC}" "2" "check.sh exit status when the attributes cannot be read"
+	assert_contains "${OUT}" "error attributes  could not finish" "attributes"
+	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: error attributes" "the last line"
+
+	# With a check that failed, the answer is that one.
+	git config --local filter.sops.required false
+	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/check.sh"
+	assert_eq "${RC}" "1" "check.sh exit status with a failed check besides"
+	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: fail settings" "the last line"
+}
+
 # ── Arguments ────
 # install.sh read no argument at all, so `install.sh --check` on a tag
 # without check.sh set the clone up instead.
