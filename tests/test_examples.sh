@@ -84,7 +84,7 @@ test_examples_name_the_version_of_lib_sh() {
 	version="$(sed -n 's/^SGF_VERSION="\(.*\)"$/\1/p' "${SGF_TOOL_DIR}/lib.sh")"
 	[[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "SGF_VERSION in lib.sh: [${version}]"
 
-	for check in "README.md:checkout " "README.md:sops-git-filters " "README.md:rev: " ".pre-commit-hooks.yaml:rev: "; do
+	for check in "README.md:checkout " "README.md:verify-tag " "README.md:sops-git-filters " "README.md:rev: " ".pre-commit-hooks.yaml:rev: "; do
 		file="${check%%:*}"
 		prefix="${check#*:}"
 		# The whole word after the prefix: v4.0.1-rc1 is another tag.

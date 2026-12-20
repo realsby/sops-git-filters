@@ -9,6 +9,11 @@
 #              (common on Windows) it would put CRs into the ciphertext
 #              before the smudge filter sees it, and sops cannot read a
 #              dotenv document with them: the checkout would stop.
+# export-ignore (optional): `git archive` leaves the file out. An
+#              archive goes through the smudge filter as a checkout does,
+#              so in a clone with the filters and your keys it holds the
+#              secrets in clear. Add it unless you want them in archives:
+#              .env  filter=sops diff=sops merge=sops -text export-ignore
 
 # Every dotenv file, whatever it is called: .env, .env.local,
 # .env.production, prod.env. A pattern without a slash matches at every
