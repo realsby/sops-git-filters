@@ -150,6 +150,50 @@ test_preflight_tells_key_groups_apart_in_the_dotenv_format() {
 	preflight_key_groups dotenv
 }
 
+# key_groups_a_a_b : the key groups of a creation rule: key A, key A
+# again, key B
+key_groups_a_a_b() {
+	printf '    key_groups:\n'
+	printf '      - age:\n          - %s\n' "${AGE_PUB_A}" "${AGE_PUB_A}" "${AGE_PUB_B}"
+}
+
+# Three key groups with a threshold of 2 or of 3 are not the same access,
+# although the groups and the keys are the same. Key A is in two of the
+# groups: it opens the file that needs two of them, not the other.
+preflight_thresholds() { # <format>
+	new_repo repo "$1"
+	{
+		printf 'creation_rules:\n'
+		printf '  - path_regex: needs-three\\.secret$\n    shamir_threshold: 3\n'
+		key_groups_a_a_b
+		printf '  - path_regex: .*\n    shamir_threshold: 2\n'
+		key_groups_a_a_b
+	} >.sops.yaml
+	printf 'A=1\n' >.env
+	printf 'B=2\n' >needs-three.secret
+	cat "${SGF_TEST_ROOT}/keys/a.txt" "${AGE_KEY_B}" >../both-keys.txt
+	local both="${PWD}/../both-keys.txt"
+	SOPS_AGE_KEY_FILE="${both}" git add .sops.yaml .env needs-three.secret
+	SOPS_AGE_KEY_FILE="${both}" git commit -q -m "two of three key groups for one file, all three for the other"
+
+	run "${TOOL}/preflight.sh"
+	assert_eq "${RC}" "1" "preflight.sh exit status with key A alone ($1)"
+	assert_contains "${OUT}" "sops cannot decrypt needs-three.secret" "preflight.sh names the file that needs all three groups"
+	assert_not_contains "${OUT}" "cannot decrypt .env" "preflight.sh output"
+
+	run env SOPS_AGE_KEY_FILE="${both}" "${TOOL}/preflight.sh"
+	assert_eq "${RC}" "0" "preflight.sh exit status with both keys ($1)"
+	assert_contains "${OUT}" "2 set(s) of keys checked" "the two thresholds count as two sets"
+}
+
+test_preflight_tells_thresholds_apart() {
+	preflight_thresholds json
+}
+
+test_preflight_tells_thresholds_apart_in_the_dotenv_format() {
+	preflight_thresholds dotenv
+}
+
 # A check that could not look at everything is not a success: a script
 # that goes by the exit status must be able to tell.
 test_preflight_incomplete_check_is_not_success() {
@@ -240,4 +284,104 @@ test_preflight_ignores_the_sops_version() {
 
 test_preflight_ignores_the_sops_version_in_the_dotenv_format() {
 	preflight_sops_versions dotenv
+}
+
+# kms_doc <format> <context> <stamp> : a SOPS document for one AWS KMS
+# key, laid out as sops 3.13.3 writes it, with the encryption context
+# created_at, enc, lastmodified and version (the four values of
+# <context>, separated by spaces). <stamp> (1 or 2) picks the values of
+# the fields that differ from file to file by nature: the data, the data
+# key, the times and the MAC. Written by hand: no key service is needed.
+kms_doc() {
+	local format="$1" stamp="$3" arn token
+	local -a ctx
+	read -r -a ctx <<<"$2"
+	arn="arn:aws:kms:eu-central-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+	token="ENC[AES256_GCM,data:AAA${stamp},iv:aK0NDUmGF5rgQKERiDsl8ZmCs+7aY6DdOPGhvm21fiw=,tag:jZYZLFyNneDOtZnXYZjGaQ==,type:str]"
+	if [[ "${format}" == "dotenv" ]]; then
+		printf 'A=%s\n' "${token}"
+		printf 'sops_kms__list_0__map_arn=%s\n' "${arn}"
+		printf 'sops_kms__list_0__map_aws_profile=\n'
+		printf 'sops_kms__list_0__map_context__map_created_at=%s\n' "${ctx[0]}"
+		printf 'sops_kms__list_0__map_context__map_enc=%s\n' "${ctx[1]}"
+		printf 'sops_kms__list_0__map_context__map_lastmodified=%s\n' "${ctx[2]}"
+		printf 'sops_kms__list_0__map_context__map_version=%s\n' "${ctx[3]}"
+		printf 'sops_kms__list_0__map_created_at=2026-12-0%sT00:00:00Z\n' "${stamp}"
+		printf 'sops_kms__list_0__map_enc=AQICAH%s==\n' "${stamp}"
+		printf 'sops_lastmodified=2026-12-0%sT00:00:00Z\n' "${stamp}"
+		printf 'sops_mac=%s\n' "${token}"
+		printf 'sops_unencrypted_suffix=_unencrypted\n'
+		printf 'sops_version=3.13.3\n'
+		return
+	fi
+	printf '{\n\t"data": "%s",\n\t"sops": {\n\t\t"kms": [\n\t\t\t{\n' "${token}"
+	printf '\t\t\t\t"arn": "%s",\n\t\t\t\t"aws_profile": "",\n\t\t\t\t"context": {\n' "${arn}"
+	printf '\t\t\t\t\t"created_at": "%s",\n\t\t\t\t\t"enc": "%s",\n' "${ctx[0]}" "${ctx[1]}"
+	printf '\t\t\t\t\t"lastmodified": "%s",\n\t\t\t\t\t"version": "%s"\n\t\t\t\t},\n' "${ctx[2]}" "${ctx[3]}"
+	printf '\t\t\t\t"created_at": "2026-12-0%sT00:00:00Z",\n\t\t\t\t"enc": "AQICAH%s=="\n' "${stamp}" "${stamp}"
+	printf '\t\t\t}\n\t\t],\n\t\t"lastmodified": "2026-12-0%sT00:00:00Z",\n' "${stamp}"
+	printf '\t\t"mac": "%s",\n\t\t"version": "3.13.3"\n\t}\n}\n' "${token}"
+}
+
+# The encryption context of an AWS KMS key is part of its access rule: a
+# key policy can allow Decrypt with one context and refuse it with
+# another. Its names are the user's, so "enc", "created_at",
+# "lastmodified" or "version" there are not the fields of sops that
+# differ from file to file. Two files that differ only in such an entry
+# are two sets of keys, and both are decrypted.
+preflight_kms_context() { # <format>
+	local format="$1" name names=(a b c d e f)
+	new_repo repo "${format}"
+	kms_doc "${format}" "1 team-a 1 1.0.0" 1 >../a
+	kms_doc "${format}" "2 team-a 1 1.0.0" 1 >../b
+	kms_doc "${format}" "1 team-b 1 1.0.0" 1 >../c
+	kms_doc "${format}" "1 team-a 2 1.0.0" 1 >../d
+	kms_doc "${format}" "1 team-a 1 2.0.0" 1 >../e
+	# The access of a, written at another time: the same set.
+	kms_doc "${format}" "1 team-a 1 1.0.0" 2 >../f
+	# And on one line, a layout sops does not write: the same set too.
+	if [[ "${format}" == "json" ]]; then
+		tr -d '\n\t' <../f >../g
+		names+=(g)
+	fi
+	for name in "${names[@]}"; do
+		git update-index --add --cacheinfo "100644,$(git hash-object -w "../${name}"),${name}.secret"
+	done
+	git commit -q -m "secrets for one AWS KMS key with five encryption contexts"
+
+	# A stand-in for sops that names the files it is asked to decrypt.
+	# Like a key policy, it refuses the context whose enc is ${DENY}.
+	stub ../bin sops <<'EOF_STUB'
+doc="$(cat)"
+while [[ $# -gt 0 ]]; do
+	[[ "$1" != "--filename-override" ]] || printf '%s\n' "$2" >>"${SOPS_CALLS}"
+	shift
+done
+if [[ -n "${DENY:-}" ]]; then
+	case "${doc}" in
+	*"\"enc\": \"${DENY}\""* | *"context__map_enc=${DENY}"*)
+		echo "AccessDeniedException: the key policy does not allow this encryption context" >&2
+		exit 1
+		;;
+	esac
+fi
+EOF_STUB
+	run env PATH="${PWD}/../bin:${PATH}" SOPS_CALLS="${PWD}/../calls" "${TOOL}/preflight.sh"
+	assert_eq "${RC}" "0" "preflight.sh exit status (${format})"
+	assert_contains "${OUT}" "decryption works (5 set(s) of keys checked)" "one set per context (${format})"
+	assert_not_contains "${OUT}" "not encrypted SOPS documents" "every file is read as a SOPS document (${format})"
+	assert_eq "$(tr '\n' ' ' <../calls)" "a.secret b.secret c.secret d.secret e.secret " "the files decrypted (${format})"
+
+	run env PATH="${PWD}/../bin:${PATH}" SOPS_CALLS="${PWD}/../calls" DENY=team-b "${TOOL}/preflight.sh"
+	assert_eq "${RC}" "1" "preflight.sh exit status when a context is refused (${format})"
+	assert_contains "${OUT}" "sops cannot decrypt c.secret" "preflight.sh names the file of that context (${format})"
+	assert_contains "${OUT}" "AWS KMS: sign in again" "the hint for an AWS KMS key (${format})"
+}
+
+test_preflight_tells_kms_contexts_apart() {
+	preflight_kms_context json
+}
+
+test_preflight_tells_kms_contexts_apart_in_the_dotenv_format() {
+	preflight_kms_context dotenv
 }
