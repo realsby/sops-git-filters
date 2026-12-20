@@ -392,3 +392,58 @@ test_merge_sweep_keeps_what_a_running_run_may_still_use() {
 		[[ -d "${gitdir}/sops-merge.EPERM1" ]] || fail "the directory of a process kill -0 may not signal was removed"
 	fi
 }
+
+# The smudge filter splits the two paths git gives it at a newline. A
+# working tree whose path has one is asked for each path on its own, and
+# swept all the same.
+test_merge_a_checkout_sweeps_where_the_path_has_a_newline() {
+	needs_file_name $'line\nbreak'
+	mkdir $'line\nbreak'
+	cd $'line\nbreak' || exit 1
+	merge_repo json
+	local gitdir
+	gitdir="$(git rev-parse --absolute-git-dir && printf x)"
+	gitdir="${gitdir%$'\n'x}"
+	[[ "${gitdir}" == *$'\n'* ]] || fail "test fixture: no newline in ${gitdir}"
+	runs_left_behind "${gitdir}"
+
+	rm .env
+	run git checkout -- .env
+	kill "${LIVE_PID}" 2>/dev/null || true
+	assert_eq "${RC}" "0" "git checkout exit status"
+	assert_eq "$(cat .env)" $'A=1\nB=2\nC=3' "working copy"
+	assert_swept "${gitdir}" "the smudge filter in a working tree whose path has a newline"
+}
+
+# The merge driver writes its result over %A only once it can read it.
+# Should its work directory go while it runs (a sweep from a bash that
+# cannot see its process), it fails with 129 and %A keeps what git gave
+# it, instead of being emptied.
+test_merge_driver_keeps_ours_when_its_work_directory_goes() {
+	merge_repo json
+	commit_env "theirs: C" $'A=1\nB=2\nC=theirs\n'
+	git checkout -q main
+	commit_env "ours: A" $'A=ours\nB=2\nC=3\n'
+	# The three versions as git hands them to the driver: stored blobs.
+	git cat-file blob "$(git merge-base main theirs):.env" >../base
+	git cat-file blob main:.env >../ours
+	git cat-file blob theirs:.env >../theirs
+	cp ../ours ../ours.before
+	# The driver with a clean filter that removes the work directory and
+	# writes nothing. It closes its own ends of the files first: Windows
+	# removes no file that is open.
+	mkdir ../driver
+	cp "${TOOL}/merge-driver.sh" "${TOOL}/lib.sh" ../driver/
+	cat >../driver/clean-filter.sh <<'EOF'
+#!/usr/bin/env bash
+exec 0<&- 1>&-
+rm -rf "$(git rev-parse --absolute-git-dir)"/sops-merge.*
+exit 0
+EOF
+	chmod +x ../driver/merge-driver.sh ../driver/clean-filter.sh
+
+	run ../driver/merge-driver.sh ../base ../ours ../theirs 7 .env
+	assert_eq "${RC}" "129" "merge driver exit status"
+	assert_contains "${OUT}" "cannot read the merged .env" "merge driver message"
+	cmp ../ours ../ours.before || fail "%A changed: $(head -c 80 ../ours)"
+}

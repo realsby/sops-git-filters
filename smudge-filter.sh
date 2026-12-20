@@ -59,13 +59,24 @@ STORE_FORMAT="$1"
 FILENAME="$2"
 
 # The top of the working tree, and the git directory of this worktree
-# (for the sweep below), from one call to git.
-LOCATIONS="$(git rev-parse --show-toplevel --absolute-git-dir 2>/dev/null)" || {
+# (for the sweep below), from one call to git: one line each. The "x"
+# keeps the newlines at the end. A path with a newline in it makes more
+# than two lines, which cannot be split with certainty: then git is asked
+# for each path on its own.
+LOCATIONS="$(git rev-parse --show-toplevel --absolute-git-dir 2>/dev/null && printf x)" || {
 	echo "ERROR: not inside a git repository" >&2
 	exit 1
 }
-PROJECT_ROOT="${LOCATIONS%%$'\n'*}"
+LOCATIONS="${LOCATIONS%$'\n'x}"
 GIT_DIR_ABS="${LOCATIONS#*$'\n'}"
+if [[ "${GIT_DIR_ABS}" != *$'\n'* ]]; then
+	PROJECT_ROOT="${LOCATIONS%%$'\n'*}"
+else
+	PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null && printf x)" || true
+	PROJECT_ROOT="${PROJECT_ROOT%$'\n'x}"
+	GIT_DIR_ABS="$(git rev-parse --absolute-git-dir 2>/dev/null && printf x)" || true
+	GIT_DIR_ABS="${GIT_DIR_ABS%$'\n'x}"
+fi
 
 if ! command -v sops >/dev/null 2>&1; then
 	echo "ERROR: sops not found on PATH — cannot decrypt ${FILENAME}" >&2

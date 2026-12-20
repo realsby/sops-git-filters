@@ -1454,6 +1454,7 @@ sgf_sweep_left_behind() {
 # an hour, and what it leaves is ciphertext: a day.
 sgf_sweep_work_dirs() {
 	local status=0
+	[[ -n "$1" ]] || return 0
 	sgf_sweep_left_behind "$1" sops-merge 60 || status=1
 	sgf_sweep_left_behind "$1" sops-rekey 1440 || status=1
 	return "${status}"
