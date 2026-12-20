@@ -185,6 +185,24 @@ quoted_names_in_messages() {
 	assert_not_contains "${OUT}" $'\033' "guard"
 }
 
+# harden-permissions.sh runs without lib.sh: when it cannot chmod a file
+# whose name holds a control character, it prints that character as "?".
+# A stand-in chmod fails; the file needs a name the file system takes.
+test_harden_permissions_shows_a_control_character_as_a_question_mark() {
+	local name=$'red\033[31m\nline.secret' oid
+	new_repo repo
+	printf 'A=1\n' >"${name}" 2>/dev/null || skip "the file system takes no file named $(printf '%q' "${name}")"
+	oid="$(printf 'A=1\n' | git hash-object -w --stdin)"
+	git update-index --add --cacheinfo "100644,${oid},${name}"
+	stub ../bin chmod <<'STUB'
+exit 1
+STUB
+	run env PATH="$(pwd)/../bin:${PATH}" "${TOOL}/harden-permissions.sh"
+	assert_eq "${RC}" "1" "harden-permissions.sh exit status"
+	assert_contains "${OUT}" "Could not chmod 600 red?[31m?line.secret"$'\n' "harden-permissions.sh"
+	assert_not_contains "${OUT}" $'\033' "harden-permissions.sh"
+}
+
 test_names_with_control_characters_are_quoted_in_messages() {
 	quoted_names_in_messages
 }
