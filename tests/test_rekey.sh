@@ -23,7 +23,8 @@ test_rekey_adds_a_recipient() {
 
 	run "${TOOL}/rekey.sh"
 	assert_eq "${RC}" "0" "rekey.sh exit status"
-	assert_contains "${OUT}" "re-keyed  .env" "rekey.sh output"
+	assert_contains "${OUT}" "re-keyed  .env"$'\n'"          added:   $(shown_key "${AGE_PUB_B}")"$'\n' "rekey.sh names the file and the key it added"
+	assert_not_contains "${OUT}" "removed:" "rekey.sh output"
 	assert_contains "$(stored .env)" "${AGE_PUB_B}" "recipient B in the staged blob"
 	assert_eq "$(stored .env | decrypt_as_b)" "A=1" "key B decrypts the staged blob"
 	assert_eq "$(cat .env)" "A=1" "working copy is untouched"
@@ -54,6 +55,7 @@ test_rekey_removes_a_recipient() {
 	git commit -q -m "remove recipient B"
 	run "${TOOL}/rekey.sh"
 	assert_eq "${RC}" "0" "rekey.sh exit status"
+	assert_contains "${OUT}" "re-keyed  .env"$'\n'"          removed: $(shown_key "${AGE_PUB_B}")"$'\n' "rekey.sh names the file and the key it removed"
 	assert_not_contains "$(stored .env)" "${AGE_PUB_B}" "recipient B in the staged blob"
 	run decrypt_as_b <<<"$(stored .env)"
 	assert_ne "${RC}" "0" "key B must not decrypt the re-keyed blob"
@@ -118,7 +120,7 @@ test_rekey_dry_run_and_path_limit() {
 
 	run "${TOOL}/rekey.sh" --dry-run
 	assert_eq "${RC}" "0" "dry run exit status"
-	assert_contains "${OUT}" "would re-key  .env" "dry run output"
+	assert_contains "${OUT}" "would re-key  .env"$'\n'"          added:   $(shown_key "${AGE_PUB_B}")"$'\n' "dry run output"
 	assert_eq "$(blob_id .env)" "${env_id}" "dry run stages nothing"
 
 	run "${TOOL}/rekey.sh" other.secret
@@ -245,6 +247,331 @@ sops_blob_for_a() {
 	printf '%s\n' "$1" |
 		sops encrypt --age "${AGE_PUB_A}" --input-type binary --output-type json --filename-override any.secret |
 		git hash-object -w --stdin
+}
+
+# --check needs no key and changes nothing. sops updatekeys, without
+# --yes, compares the keys each blob names with those of its creation
+# rule and stops before it asks for the data key (audit SEC-003).
+test_rekey_check_needs_no_key() {
+	new_repo repo
+	printf 'A=1\n' >.env
+	printf 'B=1\n' >b.secret
+	git add .env b.secret
+	git commit -q -m "two secrets for key A"
+	local index_before
+	index_before="$(git ls-files -s)"
+
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "0" "rekey.sh --check exit status, the keys are equal"
+	assert_contains "${OUT}" "Check: 2 file(s) match .sops.yaml, 0 name other keys, 0 could not be checked." "rekey.sh --check summary"
+
+	# .sops.yaml names one key more than the blobs.
+	write_sops_yaml "${AGE_PUB_B}"
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status, a key more in .sops.yaml"
+	assert_contains "${OUT}" "differs  .env"$'\n'"          added:   $(shown_key "${AGE_PUB_B}")"$'\n' "the file and the key"
+	assert_contains "${OUT}" "differs  b.secret"$'\n'"          added:   $(shown_key "${AGE_PUB_B}")"$'\n' "the file and the key"
+	assert_contains "${OUT}" "Check: 0 file(s) match .sops.yaml, 2 name other keys, 0 could not be checked." "rekey.sh --check summary"
+	assert_eq "$(git ls-files -s)" "${index_before}" "the index"
+	assert_eq "$(git status --porcelain)" " M .sops.yaml" "git status"
+	assert_eq "$(cat .env)" "A=1" "the working copy"
+	assert_eq "$(ls -d .git/sops-rekey.* 2>/dev/null || true)" "" "work directory removed"
+
+	# A blob names one key more than .sops.yaml.
+	run "${TOOL}/rekey.sh" .env
+	assert_eq "${RC}" "0" "rekey.sh .env exit status"
+	git commit -q -m "re-key .env for keys A and B"
+	# shellcheck disable=SC2119  # back to key A only
+	write_sops_yaml
+	index_before="$(git ls-files -s)"
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status, a key more in the blob"
+	assert_contains "${OUT}" "differs  .env"$'\n'"          removed: $(shown_key "${AGE_PUB_B}")"$'\n' "the file and the key"
+	assert_not_contains "${OUT}" "differs  b.secret" "rekey.sh --check output"
+	assert_contains "${OUT}" "Check: 1 file(s) match .sops.yaml, 1 name other keys, 0 could not be checked." "rekey.sh --check summary"
+	assert_eq "$(git ls-files -s)" "${index_before}" "the index"
+}
+
+# --check never lets sops go ahead: it never passes --yes, and sops reads
+# nothing of what the caller types. Here the key is at hand and "y" is on
+# stdin, so a sops that got either would re-key. The stand-in fails the
+# run when it sees --yes, and writes down what it could read.
+test_rekey_check_never_passes_yes() {
+	new_repo repo
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	write_sops_yaml "${AGE_PUB_B}"
+	local index_before
+	index_before="$(git ls-files -s)"
+	stub ../fakebin sops <<'STUB'
+case " $* " in
+*" updatekeys "*)
+	printf 'updatekeys' >>"${SGF_STUB_LOG}"
+	for arg in "$@"; do
+		case "${arg}" in
+		--yes | -y | --yes=* | -y=*)
+			printf ' %s\n' "${arg}" >>"${SGF_STUB_LOG}"
+			echo "stand-in sops: rekey.sh --check passed ${arg}" >&2
+			exit 99
+			;;
+		esac
+	done
+	if IFS= read -r line; then
+		printf ' stdin=%s' "${line}" >>"${SGF_STUB_LOG}"
+	fi
+	printf '\n' >>"${SGF_STUB_LOG}"
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+	run env SGF_STUB_LOG="${PWD}/../sops.log" PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/rekey.sh" --check <<<$'y\ny\ny'
+	assert_eq "${RC}" "1" "rekey.sh --check exit status"
+	assert_eq "$(cat ../sops.log)" "updatekeys" "what the stand-in saw"
+	assert_contains "${OUT}" "differs  .env"$'\n'"          added:   $(shown_key "${AGE_PUB_B}")"$'\n' "rekey.sh --check output"
+	assert_eq "$(git ls-files -s)" "${index_before}" "the index"
+}
+
+# The same in the dotenv format, whose metadata are sops_ lines.
+test_rekey_check_dotenv() {
+	new_repo repo dotenv
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "0" "rekey.sh --check exit status, the keys are equal"
+	write_sops_yaml "${AGE_PUB_B}"
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status, a key more in .sops.yaml"
+	assert_contains "${OUT}" "differs  .env"$'\n'"          added:   $(shown_key "${AGE_PUB_B}")"$'\n' "the file and the key"
+}
+
+# A sops that re-keys without asking (exit 0, no list of changes, the
+# copy rewritten) must not pass for a match: a changed copy is a
+# difference.
+test_rekey_check_takes_a_changed_copy_for_a_difference() {
+	new_repo repo
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	local index_before
+	index_before="$(git ls-files -s)"
+	stub ../fakebin sops <<'STUB'
+case " $* " in
+*" updatekeys "*)
+	for file in "$@"; do :; done
+	printf ' ' >>"${file}"
+	exit 0
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status"
+	assert_contains "${OUT}" "differs  .env: sops updatekeys changed the copy without asking" "rekey.sh --check output"
+	assert_eq "$(git ls-files -s)" "${index_before}" "the index"
+}
+
+# A file that sops cannot check (here: no creation rule matches it) fails
+# the check; the others are still checked.
+test_rekey_check_fails_for_a_file_it_cannot_check() {
+	new_repo repo
+	printf 'A=1\n' >.env
+	printf 'B=1\n' >b.secret
+	git add .env b.secret
+	git commit -q -m "two secrets"
+	cat >.sops.yaml <<YAML
+creation_rules:
+  - path_regex: ^\.env\$
+    key_groups:
+      - age:
+          - ${AGE_PUB_A}
+YAML
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status"
+	assert_contains "${OUT}" "FAILED  b.secret: sops updatekeys could not check it" "rekey.sh --check output"
+	assert_contains "${OUT}" "no matching creation rules" "what sops said"
+	assert_contains "${OUT}" "Check: 1 file(s) match .sops.yaml, 0 name other keys, 1 could not be checked." "rekey.sh --check summary"
+}
+
+# Other kinds of key are compared from the names in the metadata, with
+# no credentials and no key service: a hand-written AWS KMS and Vault
+# entry next to the age key. vault.example.invalid has no address.
+test_rekey_check_compares_other_kinds_of_key() {
+	new_repo repo
+	local kms vault oid
+	kms='"kms": [{"arn": "arn:aws:kms:eu-central-1:111111111111:key/k1", "created_at": "2026-01-01T00:00:00Z", "enc": "AQICAH==", "aws_profile": ""}]'
+	vault='"hc_vault": [{"vault_address": "https://vault.example.invalid:8200", "engine_path": "transit", "key_name": "k", "created_at": "2026-01-01T00:00:00Z", "enc": "e"}]'
+	oid="$(git cat-file blob "$(sops_blob_for_a 'A=1')" | swap '"age": [' "${kms}, ${vault}, \"age\": [" | git hash-object -w --stdin)"
+	git update-index --add --cacheinfo "100644,${oid},deploy.secret"
+	git commit -q -m "a secret for age, AWS KMS and Vault"
+
+	cat >.sops.yaml <<YAML
+creation_rules:
+  - path_regex: .*
+    age: ${AGE_PUB_A}
+    kms: arn:aws:kms:eu-central-1:111111111111:key/k1
+    hc_vault_transit_uri: https://vault.example.invalid:8200/v1/transit/keys/k
+YAML
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "0" "rekey.sh --check exit status, the keys are equal"
+
+	cat >.sops.yaml <<YAML
+creation_rules:
+  - path_regex: .*
+    age: ${AGE_PUB_A}
+    kms: arn:aws:kms:eu-central-1:111111111111:key/k2
+YAML
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status, other keys"
+	assert_contains "${OUT}" "differs  deploy.secret" "rekey.sh --check output"
+	assert_contains "${OUT}" "          added:   arn:aws:kms:eu-central-1:111111111111:key/k2"$'\n' "the KMS key added"
+	assert_contains "${OUT}" "          removed: arn:aws:kms:eu-central-1:111111111111:key/k1"$'\n' "the KMS key removed"
+	assert_contains "${OUT}" "          removed: https://vault.example.invalid:8200/v1/transit/keys/k"$'\n' "the Vault key removed"
+}
+
+# ── A fake Vault on 127.0.0.1 ────
+# fake_vault.py <log> <port file> : listens on a free port of 127.0.0.1,
+# writes the port to <port file>, and for every connection appends
+# "connection" and the first line of the request to <log>. It answers
+# 400, which the Vault client of sops does not retry. It stops when
+# <port file> is gone, and after five minutes in any case.
+FAKE_VAULT_PY='import os, socket, sys, time
+log, port_file = sys.argv[1], sys.argv[2]
+server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+server.bind(("127.0.0.1", 0))
+server.listen(16)
+server.settimeout(0.2)
+with open(port_file + ".tmp", "w") as f:
+    f.write(str(server.getsockname()[1]))
+os.replace(port_file + ".tmp", port_file)
+end = time.time() + 300
+while time.time() < end and os.path.exists(port_file):
+    try:
+        conn, _ = server.accept()
+    except socket.timeout:
+        continue
+    with open(log, "ab") as f:
+        f.write(b"connection\n")
+    conn.settimeout(2)
+    try:
+        request = conn.recv(65536)
+    except OSError:
+        request = b""
+    with open(log, "ab") as f:
+        f.write(request.split(b"\r\n", 1)[0] + b"\n")
+    try:
+        conn.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"errors\":[\"fake\"]}\n\n")
+    except OSError:
+        pass
+    conn.close()
+'
+
+# python_3 : the name of a python 3.3 or newer on PATH, or nothing
+python_3() {
+	local py
+	for py in python3 python; do
+		if command -v "${py}" >/dev/null 2>&1 &&
+			"${py}" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 3) else 1)' >/dev/null 2>&1; then
+			printf '%s\n' "${py}"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# --check sends nothing to a key service, also with a token at hand. A
+# blob names an age key and a Vault on 127.0.0.1, where a fake Vault
+# writes down every connection. `sops decrypt` of the same blob without
+# the age key does reach it: that shows the fake would see a request.
+FAKE_VAULT_PID=""
+test_rekey_check_sends_nothing_to_a_key_service() {
+	local py port vault oid i
+	py="$(python_3)" || skip "no python 3 on PATH to run a fake Vault on 127.0.0.1"
+	new_repo repo
+	printf '%s' "${FAKE_VAULT_PY}" >../fake_vault.py
+	: >../vault.log
+	"${py}" ../fake_vault.py ../vault.log ../vault.port </dev/null >../fake_vault.out 2>&1 &
+	FAKE_VAULT_PID=$!
+	trap 'rm -f ../vault.port; kill "${FAKE_VAULT_PID}" 2>/dev/null || true' EXIT
+	for ((i = 0; i < 100; i++)); do
+		[[ -s ../vault.port ]] && break
+		sleep 0.1
+	done
+	port="$(cat ../vault.port 2>/dev/null || true)"
+	[[ "${port}" =~ ^[0-9]+$ ]] || fail "the fake Vault did not start: $(cat ../fake_vault.out)"
+
+	vault='"hc_vault": [{"vault_address": "http://127.0.0.1:'"${port}"'", "engine_path": "transit", "key_name": "k", "created_at": "2026-01-01T00:00:00Z", "enc": "vault:v1:AAAA"}]'
+	oid="$(git cat-file blob "$(sops_blob_for_a 'A=1')" | swap '"age": [' "${vault}, \"age\": [" | git hash-object -w --stdin)"
+	git update-index --add --cacheinfo "100644,${oid},deploy.secret"
+	git commit -q -m "a secret for age and a Vault on 127.0.0.1"
+
+	cat >.sops.yaml <<YAML
+creation_rules:
+  - path_regex: .*
+    age: ${AGE_PUB_A}
+    hc_vault_transit_uri: http://127.0.0.1:${port}/v1/transit/keys/k
+YAML
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" VAULT_TOKEN=a-token-for-the-fake-vault "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "0" "rekey.sh --check exit status, the keys are equal"
+	# shellcheck disable=SC2119  # key A only: the Vault key goes
+	write_sops_yaml
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" VAULT_TOKEN=a-token-for-the-fake-vault "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status, the Vault key removed"
+	assert_contains "${OUT}" "          removed: http://127.0.0.1:${port}/v1/transit/keys/k"$'\n' "the Vault key removed"
+	assert_eq "$(cat ../vault.log)" "" "what the fake Vault got during rekey.sh --check"
+
+	git cat-file blob "${oid}" >../blob.json
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" VAULT_TOKEN=a-token-for-the-fake-vault sops decrypt --input-type json --output-type binary ../blob.json
+	assert_ne "${RC}" "0" "sops decrypt without the age key"
+	assert_contains "$(cat ../vault.log)" "/v1/transit/decrypt/k" "what the fake Vault got from sops decrypt"
+
+	rm -f ../vault.port
+	wait "${FAKE_VAULT_PID}" 2>/dev/null || true
+}
+
+# With more than one key group, each key is named with its group, and a
+# change of the number of groups needed (shamir_threshold) is named too.
+test_rekey_check_names_the_key_group() {
+	new_repo repo
+	cat >two-groups.yaml <<YAML
+creation_rules:
+  - path_regex: .*
+    shamir_threshold: 2
+    key_groups:
+      - age:
+          - ${AGE_PUB_A}
+      - age:
+          - ${AGE_PUB_B}
+YAML
+	local oid
+	oid="$(printf 'A=1\n' | sops --config two-groups.yaml encrypt --input-type binary --output-type json --filename-override deploy.secret | git hash-object -w --stdin)"
+	git update-index --add --cacheinfo "100644,${oid},deploy.secret"
+	git commit -q -m "a secret for two key groups"
+
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status"
+	assert_contains "${OUT}" "differs  deploy.secret"$'\n'"          removed: $(shown_key "${AGE_PUB_B}") (key group 2)"$'\n'"          shamir_threshold: 1 (was 2)"$'\n' "rekey.sh --check output"
+}
+
+# A key name with a newline and then "+++ shamir_threshold: " is a name:
+# what follows is not a number, so it is printed as a name, with "?" for
+# the ESC, and not as the threshold, raw. Made by hand: a Vault key whose
+# name holds the newline and an escape sequence (doubled backslashes:
+# swap passes them through awk -v, which reads escapes).
+test_rekey_check_shows_a_threshold_in_a_key_name_as_a_name() {
+	new_repo repo
+	local vault oid
+	vault='"hc_vault": [{"vault_address": "https://vault.example.invalid", "engine_path": "transit", "key_name": "k\\n+++ shamir_threshold: \\u001b[2J", "created_at": "2026-01-01T00:00:00Z", "enc": "vault:v1:AAAA"}]'
+	oid="$(git cat-file blob "$(sops_blob_for_a 'A=1')" | swap '"age": [' "${vault}, \"age\": [" | git hash-object -w --stdin)"
+	git update-index --add --cacheinfo "100644,${oid},deploy.secret"
+	git commit -q -m "a secret for age and a Vault key with a newline in its name"
+
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status, the Vault key removed"
+	assert_contains "${OUT}" "          removed: https://vault.example.invalid/v1/transit/keys/k"$'\n'"          added:   shamir_threshold: ?[2J"$'\n' "rekey.sh --check output"
+	assert_not_contains "${OUT}" $'\033' "rekey.sh --check output"
+	assert_not_contains "${OUT}" "          shamir_threshold:" "rekey.sh --check output"
 }
 
 # Names that git quotes in its text output, and names that look like
