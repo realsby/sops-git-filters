@@ -32,15 +32,24 @@
 # shellcheck disable=SC2034  # read by install.sh
 SGF_VERSION="4.1.0"
 
-# Oldest sops this tool accepts: the first release that reads both kinds
-# of age key, X25519 (age1...) and post-quantum (age1pq1...), which
-# age-keygen writes by itself from age 1.4.0 on. sops 3.11.0 does not only
-# fail to decrypt with a post-quantum key: one such key in a key file, and
-# it uses none of the others in that file either. (Support came with
-# 3.12.0, whose release failed: the tag exists, without binaries, and
-# 3.12.1 is the same code.)
+# Oldest sops this tool accepts: the first release that keeps to
+# SOPS_HC_VAULT_ALLOWLIST, the Vault addresses it may contact. The
+# scripts read the key services a stored document names before they
+# start sops (see "The key services a clone may contact" below), but the
+# keys sops encrypts for come from .sops.yaml, which no script reads the
+# way sops does. With that variable, which sgf_allow_load sets, sops
+# itself refuses a Vault outside the list before it sends a token there.
+# sops 3.12 ignores the variable.
 #
-# Never go below 3.11.0, whatever the keys. Up to 3.10.2, sops applies a
+# Never go below 3.12.1, whatever the list: it is the first release that
+# reads both kinds of age key, X25519 (age1...) and post-quantum
+# (age1pq1...), which age-keygen writes by itself from age 1.4.0 on. sops
+# 3.11.0 does not only fail to decrypt with a post-quantum key: one such
+# key in a key file, and it uses none of the others in that file either.
+# (Support came with 3.12.0, whose release failed: the tag exists,
+# without binaries, and 3.12.1 is the same code.)
+#
+# Nor below 3.11.0, whatever the keys. Up to 3.10.2, sops applies a
 # creation rule's encrypted_regex / unencrypted_regex / encrypted_suffix /
 # unencrypted_suffix to the single "data" key of the binary store, and
 # when the rule does not select that key the whole file is stored in
@@ -52,7 +61,7 @@ SGF_VERSION="4.1.0"
 # as the file: on Windows sops is a Windows program, and Git Bash hands
 # it that path as C:\proc\self\fd\0, which does not exist there.
 # shellcheck disable=SC2034  # read by install.sh and clean-filter.sh
-SGF_MIN_SOPS_VERSION="3.12.1"
+SGF_MIN_SOPS_VERSION="3.13.0"
 
 # ── Storage format ────────────────────────────────────────────────
 # sgf_store_format <repo root>
@@ -1400,11 +1409,11 @@ sgf_doc_keys() {
 # The awk program behind sgf_doc_services for the dotenv format. It reads
 # the sops_ lines as sops does, and nothing loosely. sops takes more
 # spellings than it writes: "sops_HC_VAULT__list_00__map_VAULT_ADDRESS"
-# names the address of a Vault entry too (tried with 3.12.1 and 3.13.3),
-# and of two lines with one key 3.12 keeps the last while 3.13 fails. So
-# a sops_ key that is not, to the letter, one sops writes, or that
-# appears twice, gives "? metadata": which keys sops would read cannot
-# be told. No CR is dropped from a line end: sops keeps it in the value.
+# names the address of a Vault entry too (tried with 3.13.0 and 3.13.3),
+# and on two lines with one key it fails (3.12 kept the last). So a
+# sops_ key that is not, to the letter, one sops writes, or that appears
+# twice, gives "? metadata": which keys sops would read cannot be told.
+# No CR is dropped from a line end: sops keeps it in the value.
 # shellcheck disable=SC2016  # $0 and friends belong to awk
 SGF_AWK_DOTENV_SERVICES='
 function plain_index(s) { return s ~ /^(0|[1-9][0-9]*)$/ }
@@ -1516,11 +1525,13 @@ SGF_ALLOW_ANY=""
 # and before sops is started for anything.
 #
 # It also hands the Vault addresses of the list to sops itself, in
-# SOPS_HC_VAULT_ALLOWLIST ("none" when the list has none). sops 3.13.0
-# and newer then refuses every other Vault address: also one that
-# .sops.yaml names when sops encrypts, which no script here can read
-# beforehand. Older sops ignores the variable. With "any" the variable
-# is left as the caller has it. Only a value with "://" is handed over:
+# SOPS_HC_VAULT_ALLOWLIST ("none" when the list has none). sops then
+# refuses every other Vault address: also one that .sops.yaml names when
+# sops encrypts, which no script here can read beforehand. Every sops
+# this tool accepts knows the variable (SGF_MIN_SOPS_VERSION). sops
+# takes an address that starts with one of the list and a slash too: a
+# path on the same server. With "any" the variable is left as the
+# caller has it. Only a value with "://" is handed over:
 # sops reads the words "all" and "none" in that variable as settings,
 # and a document can name "all" as its Vault address.
 sgf_allow_load() {

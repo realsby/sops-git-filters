@@ -441,8 +441,8 @@ encrypt_input() {
 	if ! encrypted="$(printf '%s' "${INPUT}" | sops --config "${PROJECT_ROOT}/.sops.yaml" encrypt \
 		"${ENCRYPT_ARGS[@]}" \
 		--filename-override "${PROJECT_ROOT}/${FILENAME}" && printf x)"; then
-		# sops 3.13.0 and newer got the Vault addresses of the list from
-		# sgf_allow_load and refuses any other by itself, before it connects.
+		# sops got the Vault addresses of the list from sgf_allow_load and
+		# refuses any other by itself, before it connects.
 		if [[ -z "${SGF_ALLOW_ANY}" ]] && grep -q 'hc_vault' "${PROJECT_ROOT}/.sops.yaml" 2>/dev/null; then
 			echo "sops clean filter: if sops said \"Allowlist does not allow <address>\" above: .sops.yaml names a" >&2
 			echo "  Vault that this clone does not allow. To allow it (README, \"Allowed key services\"):" >&2
@@ -473,6 +473,8 @@ encrypt_input() {
 	# The keys come from .sops.yaml, a file of the working tree that no
 	# script here can read the way sops does: the key services it names
 	# are known only now, from the result, and sops has contacted them.
+	# (Not a Vault outside the list: sops refuses that one itself. A
+	# Vault that gets here is a path on a server of the list.)
 	# A result that names one outside the list is not staged: the next
 	# checkout of it would stop at the smudge filter, here and for every
 	# teammate, and a .sops.yaml that someone else changed must not pass
@@ -485,9 +487,6 @@ encrypt_input() {
 			echo "       If that is a key service of this repository, allow it in this clone and stage the file again:"
 			sgf_allow_commands "           " "${refused}"
 			echo "       If you did not expect it: the .sops.yaml of this checkout names it. Find out who put it there."
-			case $'\n'"${refused}" in
-			*$'\n'"hc_vault "*) echo "       sops sent your Vault token to that address: if it is not yours, revoke the token." ;;
-			esac
 			echo "       README, \"Allowed key services\"."
 		} >&2
 		return 1

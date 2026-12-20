@@ -200,12 +200,12 @@ case " $* " in
 esac
 exec "${REAL}" "$@"
 STUB
-	run env PATH="${PWD}/../fakebin:${PATH}" FAKE_SOPS_VERSION=3.11.0 "${TOOL}/check.sh"
-	assert_eq "${RC}" "1" "check.sh exit status with sops 3.11.0"
-	assert_contains "${OUT}" "FAIL  sops        sops 3.11.0 is too old: 3.12.1 or newer is needed" "sops"
+	run env PATH="${PWD}/../fakebin:${PATH}" FAKE_SOPS_VERSION=3.12.2 "${TOOL}/check.sh"
+	assert_eq "${RC}" "1" "check.sh exit status with sops 3.12.2"
+	assert_contains "${OUT}" "FAIL  sops        sops 3.12.2 is too old: 3.13.0 or newer is needed" "sops"
 	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: fail sops" "the last line"
-	run env PATH="${PWD}/../fakebin:${PATH}" FAKE_SOPS_VERSION=3.12.1 "${TOOL}/check.sh"
-	assert_eq "${RC}" "0" "check.sh exit status with sops 3.12.1"
+	run env PATH="${PWD}/../fakebin:${PATH}" FAKE_SOPS_VERSION=3.13.0 "${TOOL}/check.sh"
+	assert_eq "${RC}" "0" "check.sh exit status with sops 3.13.0"
 }
 
 # ── The hooks ────

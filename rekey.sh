@@ -285,8 +285,8 @@ rekey_entry() {
 			# its control characters become "?" (an ESC would reach the
 			# terminal), and every line stays indented under this one.
 			printf '%s\n' "${output}" | sed 's/[[:cntrl:]]/?/g; s/^/          /' >&2
-			# sops 3.13.0 and newer got the Vault addresses of the list from
-			# sgf_allow_load and refuses any other by itself.
+			# sops got the Vault addresses of the list from sgf_allow_load and
+			# refuses any other by itself, before it connects.
 			case "${output}" in
 			*"Allowlist does not allow"*)
 				echo "          .sops.yaml names a Vault that this clone does not allow. To allow it (README, \"Allowed key services\"):" >&2
@@ -312,9 +312,6 @@ rekey_entry() {
 			echo "          beforehand. Nothing was staged for this file. If that is a key service of this" >&2
 			echo "          repository, allow it in this clone and run rekey.sh again:" >&2
 			sgf_allow_commands "              " "${refused}" >&2
-			case $'\n'"${refused}" in
-			*$'\n'"hc_vault "*) echo "          sops sent your Vault token to that address: if it is not yours, revoke the token." >&2 ;;
-			esac
 			echo "          README, \"Allowed key services\"." >&2
 			failed=$((failed + 1))
 		elif [[ "${MODE}" == dry-run ]]; then

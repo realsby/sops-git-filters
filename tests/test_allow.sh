@@ -310,7 +310,7 @@ test_allow_doc_services_names_what_it_cannot_compare() {
 	assert_eq "$(sgf_services json "${doc/prod/pr${high}d}")" "$(service_line kms_role)" "a json document with a byte above 127"
 	assert_eq "$(sgf_services dotenv "$(printf 'A\tB=%s\n%s' "${ENC}" "$(key_lines gcp_kms)")")" "$(service_line gcp_kms)" "a dotenv document with a tab"
 
-	# The same key twice: sops 3.12 reads the last one, 3.13 fails.
+	# The same key twice: sops fails on it (3.12 read the last one).
 	assert_eq "$(printf 'sops_kms__list_0__map_arn=%s\nsops_kms__list_0__map_arn=%s\n' "${KMS_ARN}" "${OTHER_KMS_ARN}" | sgf_doc_services dotenv)" \
 		$'? metadata\n'"kms ${KMS_ARN}" "a dotenv key that appears twice"
 }
@@ -663,13 +663,18 @@ STUB
 	assert_contains "${OUT}" "           kms ${KMS_ARN}"$'\n' "the key service"
 	assert_contains "${OUT}" "git config --local --add ${ALLOW_KEY} 'kms ${KMS_ARN}'" "the line that allows it"
 	assert_contains "${OUT}" "sops has already asked it to encrypt" "the clean filter says that sops ran"
-	assert_not_contains "${OUT}" "Vault token" "no word about a token for a KMS key"
 	assert_eq "$(git ls-files -- .env)" "" "nothing staged"
-	# A Vault got the token (sops before 3.13.0 does not refuse it itself).
-	foreign_doc hc_vault >../result.json
+	# A Vault in the result: sops itself gives a Vault outside the list no
+	# token (the next test), so what gets this far is a path on a server
+	# of the list. Compared whole like any address, and not staged.
+	foreign_doc hc_vault | swap "${VAULT}" "${VAULT}/team-a" >../result.json
+	set_list none "hc_vault ${VAULT}"
 	run env SGF_FAKE_RESULT="${PWD}/../result.json" PATH="${PWD}/../fake-encrypt:${PATH}" git add .env
-	assert_ne "${RC}" "0" "git add when .sops.yaml gives a Vault off the list"
-	assert_contains "${OUT}" "sops sent your Vault token to that address: if it is not yours, revoke the token." "the clean filter names the token"
+	assert_ne "${RC}" "0" "git add when .sops.yaml gives a path on an allowed Vault"
+	assert_contains "${OUT}" "           hc_vault ${VAULT}/team-a"$'\n' "the key service"
+	assert_contains "${OUT}" "git config --local --add ${ALLOW_KEY} 'hc_vault ${VAULT}/team-a'" "the line that allows it"
+	assert_eq "$(git ls-files -- .env)" "" "nothing staged"
+	set_list none
 	foreign_doc kms >../result.json
 
 	# Allowed: the same result is staged.
@@ -687,7 +692,7 @@ STUB
 	assert_not_contains "${OUT}" "reusing its encryption" "the remembered result"
 }
 
-# sops 3.13.0 and newer keeps to the Vault addresses of the list by
+# sops keeps to the Vault addresses of the list by
 # itself, also for a Vault that .sops.yaml names: the scripts hand them
 # over in SOPS_HC_VAULT_ALLOWLIST.
 test_allow_sops_is_held_to_the_vault_addresses_of_the_list() {
@@ -709,19 +714,28 @@ test_allow_sops_is_held_to_the_vault_addresses_of_the_list() {
 	assert_contains "$(cat ../sops-started)" " decrypt " "sops decrypted"
 	assert_not_contains "$(grep -v 'SOPS_HC_VAULT_ALLOWLIST=https://a.invalid,https://b.invalid:8200\]$' ../sops-started || true)" "started" "a start of sops without the two addresses"
 
-	# The real sops, where it knows the variable: a Vault that only
-	# .sops.yaml names is refused before sops connects (nothing listens on
-	# port 9 of this machine, and sops does not get that far).
-	if sgf_version_ge "$(sgf_sops_version)" "3.13.0"; then
-		set_list none
-		printf 'creation_rules:\n  - hc_vault_transit_uri: http://127.0.0.1:9/v1/transit/keys/k\n' >.sops.yaml
-		printf 'B=1\n' >b.secret
-		run git add b.secret
-		assert_ne "${RC}" "0" "git add when .sops.yaml names a Vault off the list"
-		assert_contains "${OUT}" "Allowlist does not allow http://127.0.0.1:9" "the message of sops"
-		assert_contains "${OUT}" "git config --local --add ${ALLOW_KEY} 'hc_vault <address>'" "the hint of the clean filter"
-		assert_eq "$(git ls-files -- b.secret)" "" "nothing staged"
-	fi
+	# The real sops: a Vault that only .sops.yaml names is refused before
+	# sops connects (nothing listens on port 9 of this machine, and sops
+	# does not get that far). The oldest sops this tool accepts does that
+	# too: the reason it is the oldest.
+	set_list none
+	printf 'creation_rules:\n  - hc_vault_transit_uri: http://127.0.0.1:9/v1/transit/keys/k\n' >.sops.yaml
+	printf 'B=1\n' >b.secret
+	run git add b.secret
+	assert_ne "${RC}" "0" "git add when .sops.yaml names a Vault off the list"
+	assert_contains "${OUT}" "Allowlist does not allow http://127.0.0.1:9" "the message of sops"
+	assert_contains "${OUT}" "git config --local --add ${ALLOW_KEY} 'hc_vault <address>'" "the hint of the clean filter"
+	assert_eq "$(git ls-files -- b.secret)" "" "nothing staged"
+
+	# rekey.sh: the same, for the keys .sops.yaml gives a stored file.
+	git checkout -q -- .sops.yaml
+	git commit -q -m "edit .env"
+	printf 'creation_rules:\n  - hc_vault_transit_uri: http://127.0.0.1:9/v1/transit/keys/k\n' >.sops.yaml
+	run "${TOOL}/rekey.sh" .env
+	assert_eq "${RC}" "1" "rekey.sh exit status when .sops.yaml names a Vault off the list"
+	assert_contains "${OUT}" "Allowlist does not allow http://127.0.0.1:9" "the message of sops"
+	assert_contains "${OUT}" ".sops.yaml names a Vault that this clone does not allow." "the hint of rekey.sh"
+	assert_eq "$(git diff --cached --name-only)" "" "nothing staged"
 }
 
 # ── The merge driver ────

@@ -132,7 +132,7 @@
 # ║       See the lists printed at the end.                          ║
 # ║                                                                  ║
 # ║  Requires:                                                       ║
-# ║    - sops >= 3.12.1 on PATH                                      ║
+# ║    - sops >= 3.13.0 on PATH                                      ║
 # ║    - .sops.yaml in the target repo root (creation rules / keys)  ║
 # ║    - .gitattributes lines such as                                ║
 # ║      `.env filter=sops diff=sops merge=sops -text`               ║
@@ -251,11 +251,13 @@ if ! command -v sops >/dev/null 2>&1; then
 fi
 
 # ── Minimum sops version ────
-# Why this one: see SGF_MIN_SOPS_VERSION in lib.sh. An older sops cannot
-# decrypt with a post-quantum age key: with such a key, every checkout of
-# a secret would stop. One up to 3.10.2 can also store a file in clear
-# inside a SOPS envelope; clean-filter.sh would refuse such a result, so
-# nothing leaks, but every `git add` would fail. Say so now.
+# Why this one: see SGF_MIN_SOPS_VERSION in lib.sh. An older sops does
+# not keep to the Vault addresses this clone allows when it encrypts.
+# One before 3.12 cannot decrypt with a post-quantum age key: with such a
+# key, every checkout of a secret would stop. One up to 3.10.2 can also
+# store a file in clear inside a SOPS envelope; clean-filter.sh would
+# refuse such a result, so nothing leaks, but every `git add` would fail.
+# Say so now.
 SOPS_VERSION="$(sgf_sops_version)"
 if [[ -z "${SOPS_VERSION}" ]]; then
 	echo "Error: could not read the version of $(command -v sops) ('sops --version')." >&2
@@ -263,6 +265,9 @@ if [[ -z "${SOPS_VERSION}" ]]; then
 fi
 if ! sgf_version_ge "${SOPS_VERSION}" "${SGF_MIN_SOPS_VERSION}"; then
 	echo "Error: sops ${SOPS_VERSION} is too old; sops-git-filters needs ${SGF_MIN_SOPS_VERSION} or newer." >&2
+	echo "Before 3.13.0, sops does not keep to the Vault addresses this clone allows" >&2
+	echo "(SOPS_HC_VAULT_ALLOWLIST): the .sops.yaml of a branch you checked out could make it" >&2
+	echo "send your Vault token to an address of that file's choice." >&2
 	echo "Before 3.12.0, sops cannot decrypt with a post-quantum age key, nor with any other" >&2
 	echo "key in a key file that holds one. Up to 3.10.2, it can also leave a whole file" >&2
 	echo "unencrypted when the matching .sops.yaml rule uses encrypted_regex," >&2
@@ -425,10 +430,6 @@ if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
 		printf '%s' "${ALLOW_SEED}" | sed 's/^/    /'
 	fi
 	echo "  sops is not started on a file that names another key service. README, \"Allowed key services\"."
-	if ! sgf_version_ge "${SOPS_VERSION}" "3.13.0"; then
-		echo "  sops ${SOPS_VERSION} does not hold .sops.yaml to the Vault addresses of that list when it encrypts;"
-		echo "  sops 3.13.0 and newer does."
-	fi
 fi
 sgf_allow_load "${TARGET_ROOT}"
 

@@ -64,7 +64,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
         # the oldest sops install.sh accepts, and the newest tested
-        sops: ["3.12.1", "3.13.3"]
+        sops: ["3.13.0", "3.13.3"]
         # the age keys the tests make: X25519 (age1..., 62 characters), or
         # post-quantum (age1pq1..., about 2,000 characters), which a plain
         # age-keygen writes from age 1.4.0 on
