@@ -566,6 +566,14 @@ function is_token(s,    f) {
 # hold free text by design: an encrypted_regex, or "context" of a kms
 # entry (the AWS encryption context, a map of names the user chose).
 #
+# One more rule: sops writes the keys of one key group in the lists of
+# the "sops" object (age, kms, ...) and those of several key groups in
+# key_groups, never both. Given both, it reads the lists only, so a key
+# named in key_groups alone is hidden from sops and from rekey.sh, yet
+# can still unwrap the data key. Such a document is refused. A list
+# with no entry (null or [], which 3.5 to 3.9 wrote for every type of
+# key) names no key and does not count.
+#
 # A sops release that adds a metadata name needs that name added here.
 # Until then its documents are refused (never let through), and
 # sgf_doc_problem names the key.
@@ -765,6 +773,9 @@ function on_open(c,    kind, st, k) {
 	if (st != "v0" && st != "v") { fail("it is not valid JSON"); return }
 	if (c == "{" && kind == "list") {
 		group = K[depth - 1] == "group" ? ngroups : 1
+		# Keys in key_groups and outside it: see SGF_AWK_META.
+		if (K[depth - 1] == "group") grouped = 1; else flat = 1
+		if (grouped && flat) { fail("keys both in \"key_groups\" and outside it"); return }
 		split("", F)
 		push("entry", "k0", Type[depth])
 	} else if (c == "{" && kind == "groups") { ngroups++; push("group", "k0", "") }
@@ -955,6 +966,12 @@ function fail(msg) { if (!bad) { bad = 1; why = "line " NR ": " msg } }
 			else fail("sops_mac is not an encrypted value")
 		}
 		if (key == "sops_version" && val != "") ver = 1
+		# A line of a key entry. Keys in key_groups and outside it: see
+		# SGF_AWK_META.
+		if (index(key, "__list_")) {
+			if (substr(key, 1, 17) == "sops_key_groups__") grouped = 1; else flat = 1
+			if (grouped && flat) fail("keys both in key_groups and outside it")
+		}
 		next
 	}
 	if (val != "" && !is_token(val)) {
@@ -1020,6 +1037,55 @@ sgf_doc_problem() {
 	json) awk -v explain=1 "${SGF_AWK_IS_TOKEN}${SGF_AWK_META}${SGF_AWK_JSON}" || true ;;
 	dotenv) awk -v explain=1 "${SGF_AWK_IS_TOKEN}${SGF_AWK_META}${SGF_AWK_DOTENV}" || true ;;
 	esac
+}
+
+# sgf_sops_shape   (text on stdin)
+# A text the checks above refuse can still be ciphertext: a SOPS document
+# in a shape this tool does not accept (keys both in key_groups and
+# outside it, a metadata name of a newer sops, a value left in clear).
+# Taken for plaintext, it would be encrypted again: the result passes
+# every check, and decrypts to that document instead of the secret. So
+# this tells whether the text carries a MAC the way sops writes one, and
+# prints the format: json ("mac": "ENC[...]) or dotenv (sops_mac=ENC[...]).
+# Fails for any other text. The whole input is read (no broken pipe).
+sgf_sops_shape() {
+	awk '
+	/"mac"[ \t]*:[ \t]*"ENC\[AES256_GCM,data:/ { json = 1 }
+	/^sops_mac=ENC\[AES256_GCM,data:/ { dotenv = 1 }
+	END {
+		if (json) print "json"
+		else if (dotenv) print "dotenv"
+		else exit 1
+	}'
+}
+
+# sgf_decrypt_command <format> <path, quoted for a shell>
+# The command that turns a working copy holding a SOPS document of that
+# format into the plaintext the filters store, for a message.
+sgf_decrypt_command() {
+	case "$1" in
+	json) printf 'sops decrypt --in-place --input-type json --output-type binary %s\n' "$2" ;;
+	*) printf 'sops decrypt --in-place --input-type dotenv --output-type dotenv %s\n' "$2" ;;
+	esac
+}
+
+# sgf_decrypt_first <list of files, with the reasons of sgf_blob_problem> <indent>
+# The step before staging again a file whose blob is a SOPS document in a
+# refused shape. Its working copy can hold that ciphertext (a clone that
+# never decrypted it), which the clean filter refuses to encrypt again.
+# Prints nothing for a list without such a file.
+sgf_decrypt_first() {
+	local format
+	[[ "$1" == *"a SOPS document in the "* ]] || return 0
+	echo "$2A file named \"a SOPS document\" is ciphertext in a shape this tool"
+	echo "$2refuses, and git add does not encrypt ciphertext again. Where its"
+	echo "$2working copy holds that document (a clone that never decrypted it),"
+	echo "$2decrypt it in place first:"
+	for format in json dotenv; do
+		if [[ "$1" == *"a SOPS document in the ${format} format"* ]]; then
+			echo "$2  $(sgf_decrypt_command "${format}" "<file>")"
+		fi
+	done
 }
 
 # sgf_dotenv_input_problem   (plaintext on stdin)
@@ -1125,17 +1191,24 @@ sgf_doc_check() {
 # sgf_blob_problem <format> <object id> [git -C dir]
 # sgf_doc_problem for a blob in the object store. A blob with NUL bytes
 # is named as such: the document check cannot be trusted with one (see
-# sgf_blob_is_sops_doc). Only called for a blob that failed that check,
-# so reading it twice costs nothing on the common path.
+# sgf_blob_is_sops_doc). A blob that is a SOPS document all the same, in
+# a shape the check refuses (sgf_sops_shape), is named as one, with its
+# format: its repair starts with a decrypt (sgf_decrypt_command). Only
+# called for a blob that failed that check, so reading it again costs
+# nothing on the common path.
 sgf_blob_problem() {
-	local nuls
+	local nuls why shape
 	nuls="$(git -C "${3:-.}" cat-file blob "$2" 2>/dev/null | tr -cd '\000' | wc -c)" || nuls=""
 	nuls="${nuls//[!0-9]/}"
 	if [[ -n "${nuls}" && "${nuls}" != "0" ]]; then
 		echo "it holds NUL bytes (${nuls}), which a SOPS document never has"
 		return 0
 	fi
-	git -C "${3:-.}" cat-file blob "$2" 2>/dev/null | sgf_doc_problem "$1"
+	why="$(git -C "${3:-.}" cat-file blob "$2" 2>/dev/null | sgf_doc_problem "$1")"
+	if [[ -n "${why}" ]] && shape="$(git -C "${3:-.}" cat-file blob "$2" 2>/dev/null | sgf_sops_shape)"; then
+		why="${why}; a SOPS document in the ${shape} format"
+	fi
+	[[ -z "${why}" ]] || printf '%s\n' "${why}"
 }
 
 # ── Content with NUL bytes ────────────────────────────────────────
@@ -1747,4 +1820,97 @@ sgf_cache_sweep() {
 		done
 	fi
 	[[ "${#old[@]}" -eq 0 ]] || rm -f -- "${old[@]}"
+}
+
+# ── What a killed run left under the git directory ────────────────
+# The merge driver keeps the three decrypted versions of a secret in
+# <git dir>/sops-merge.XXXXXX while it runs, and rekey.sh the ciphertext
+# it re-keys, with a copy of .sops.yaml, in <git dir>/sops-rekey.XXXXXX.
+# Both remove their directory when they exit, also on HUP, INT and TERM.
+# After kill -9, a power loss or an IDE that kills its git, it stays: in
+# the merge driver's case plaintext, which then travels with every copy
+# and backup of .git/ (audit SEC-009). The merge driver, install.sh and
+# the smudge filter remove what such a run left behind, in the git
+# directory of the worktree at hand: each worktree has its own, and that
+# is where its runs make theirs.
+#
+# sgf_left_behind <directory> <minutes> : true when the run that made the
+# directory is over. Right after it made the directory, a run writes into
+# its file "pid" one line: its process id, the host name and the OSTYPE
+# of its bash (sgf_work_dir_owner). The run is over when
+#   - that process is gone: kill -0 says "No such process" (it sends no
+#     signal, it only asks), on the same host and the same kind of
+#     system. Any other answer ("Operation not permitted", a process of
+#     a sandbox) counts as running;
+#   - or the directory is older than a day (its modification time): a
+#     process id that was given to another process since keeps a
+#     directory up to that long, and so does a process that cannot be
+#     asked here (a run in a container or on another host that shares
+#     the working tree, a run of WSL seen from Git Bash);
+#   - or, without a process id (a run that is starting, or the pid file
+#     of a release before 4.1.0 for rekey.sh), the directory is older
+#     than <minutes>.
+# A run that is alive is never taken for one that is over, except by a
+# bash that cannot see its process and still has the same host name and
+# OSTYPE: two Git Bash installations side by side on Windows (each MSYS2
+# runtime has its own process ids), or a container started with the
+# host's name. That run then fails (the merge driver cannot read its
+# files), and nothing is written anywhere else. A directory of another
+# user is never taken.
+sgf_left_behind() {
+	local pid="" host="" kind="" rest="" answer
+	[[ -d "$1" && ! -L "$1" && -O "$1" ]] || return 1
+	if [[ -f "$1/pid" && ! -L "$1/pid" ]]; then
+		IFS=' ' read -r pid host kind rest 2>/dev/null <"$1/pid" || true
+	fi
+	case "${pid}" in
+	"" | *[!0-9]*)
+		[[ -n "$(find "$1" -maxdepth 0 -mmin "+$2" 2>/dev/null)" ]]
+		return
+		;;
+	esac
+	# A pid file of before 4.1.0 holds the process id alone.
+	if [[ (-z "${host}" || "${host}" == "${HOSTNAME:-}") && (-z "${kind}" || "${kind}" == "${OSTYPE:-}") ]] &&
+		! answer="$(kill -0 "${pid}" 2>&1)"; then
+		case "${answer}" in
+		*"No such process"*) return 0 ;;
+		esac
+	fi
+	[[ -n "$(find "$1" -maxdepth 0 -mmin +1440 2>/dev/null)" ]]
+}
+
+# sgf_work_dir_owner : the line a run writes into the file "pid" of its
+# work directory (sgf_left_behind). Bash variables only.
+sgf_work_dir_owner() {
+	printf '%s %s %s\n' "$$" "${HOSTNAME:-}" "${OSTYPE:-}"
+}
+
+# sgf_sweep_left_behind <git dir> <prefix> <minutes> : removes each
+# directory <git dir>/<prefix>.XXXXXX whose run is over
+# (sgf_left_behind) and prints its path. Bash alone looks for them: when
+# there is none, no process is started. Returns 1 when one could not be
+# removed (it is not printed then).
+sgf_sweep_left_behind() {
+	local dir status=0
+	for dir in "$1/$2".??????; do
+		sgf_left_behind "${dir}" "$3" || continue
+		if rm -rf -- "${dir}" 2>/dev/null; then
+			printf '%s\n' "${dir}"
+		else
+			status=1
+		fi
+	done
+	return "${status}"
+}
+
+# sgf_sweep_work_dirs <git dir> : both kinds. The limit for a directory
+# without a process id: a merge of one file never takes an hour to start;
+# a re-key of before 4.1.0 wrote no process id, it may run for more than
+# an hour, and what it leaves is ciphertext: a day.
+sgf_sweep_work_dirs() {
+	local status=0
+	[[ -n "$1" ]] || return 0
+	sgf_sweep_left_behind "$1" sops-merge 60 || status=1
+	sgf_sweep_left_behind "$1" sops-rekey 1440 || status=1
+	return "${status}"
 }

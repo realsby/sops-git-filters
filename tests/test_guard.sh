@@ -276,6 +276,60 @@ test_guard_blocks_plaintext_tracked_earlier() {
 	assert_contains "${OUT}" "- .env" "guard names the file"
 }
 
+# sops writes the keys of one key group in the lists of its metadata and
+# those of several in key_groups, never both. Given both, it reads the
+# lists only: key B, named in key_groups next to key A in the list, is
+# hidden from sops and from a re-key, yet can unwrap the data key. The
+# guard blocks such a blob, committed earlier, in either format. It names
+# it as a SOPS document, whose repair starts with a decrypt: a plaintext
+# file next to it is not named so.
+test_guard_blocks_keys_in_key_groups_and_outside_it() {
+	unfiltered_repo
+	printf 'x\n' | sops encrypt --input-type binary --output-type json --filename-override any.secret >../real.json
+	hide_a_key json "${AGE_PUB_B}" <../real.json >key.secret
+	assert_contains "$(cat key.secret)" '"key_groups": [{"age"' "test fixture: key_groups next to the list"
+	printf 'PW=hunter2\n' >plain.secret
+	git add key.secret plain.secret
+	git commit -q -m "a key in key_groups"
+	echo docs >README.txt
+	git add README.txt
+	run "${TOOL}/encryption-guard.sh"
+	assert_ne "${RC}" "0" "guard exit status (json)"
+	assert_contains "${OUT}" '- key.secret  (keys both in "key_groups" and outside it; a SOPS document in the json format)' "guard names the file and the cause (json)"
+	assert_contains "${OUT}" '- plain.secret  (it does not start with { and "data")'$'\n' "guard names the plaintext file (json)"
+	assert_contains "${OUT}" "decrypt it in place first:"$'\n'"        sops decrypt --in-place --input-type json --output-type binary <file>" "the repair (json)"
+	assert_not_contains "${OUT}" "--input-type dotenv" "the repair (json)"
+	git rm -q --cached plain.secret
+	cp ../real.json key.secret
+	git add key.secret
+	run "${TOOL}/encryption-guard.sh"
+	assert_eq "${RC}" "0" "guard exit status for the document sops wrote (json)"
+	cd ..
+
+	mkdir dotenv && cd dotenv || exit 1
+	unfiltered_repo dotenv
+	write_sops_yaml "${AGE_PUB_B}"
+	printf 'PW=hunter2\n' | sops encrypt --input-type dotenv --output-type dotenv --filename-override any.env >../real.env
+	assert_contains "$(cat ../real.env)" "sops_age__list_1__map_recipient=" "test fixture: two keys in the list"
+	sed 's/^sops_age__list_1__map_/sops_key_groups__list_0__map_age__list_0__map_/' ../real.env >.env
+	run env SOPS_AGE_KEY_FILE="${AGE_KEY_B}" sops decrypt --input-type dotenv --output-type dotenv .env
+	assert_ne "${RC}" "0" "test fixture: sops does not read the key in key_groups"
+	git add .env
+	git commit -q -m "a key in key_groups"
+	echo docs >README.txt
+	git add README.txt
+	run "${TOOL}/encryption-guard.sh"
+	assert_ne "${RC}" "0" "guard exit status (dotenv)"
+	assert_contains "${OUT}" "keys both in key_groups and outside it; a SOPS document in the dotenv format)" "guard names the cause (dotenv)"
+	assert_contains "${OUT}" "- .env  (line " "guard names the file (dotenv)"
+	assert_contains "${OUT}" "sops decrypt --in-place --input-type dotenv --output-type dotenv <file>" "the repair (dotenv)"
+	assert_not_contains "${OUT}" "hunter2" "guard output (dotenv)"
+	cp ../real.env .env
+	git add .env
+	run "${TOOL}/encryption-guard.sh"
+	assert_eq "${RC}" "0" "guard exit status for the document sops wrote (dotenv)"
+}
+
 # The commit carries the .gitattributes of the index. A local edit that
 # takes filter=sops off a path, and is not staged, also keeps `git add`
 # from running the filter: the guard must not take its cue from that

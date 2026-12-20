@@ -130,15 +130,21 @@ fi
 STORE_FORMAT="$(sgf_store_format "${PROJECT_ROOT}")" || exit 1
 
 # ── A private place for the ciphertext copies ────
-# Under .git, with .sops.yaml copied next to them: sops matches a
-# creation rule's path_regex against the path relative to the config
+# Under .git, in tree/ with .sops.yaml copied next to them: sops matches
+# a creation rule's path_regex against the path relative to the config
 # file, so the copies must sit at the same relative paths as the real
-# files.
+# files. Next to tree/, the file "pid": this run is alive as long as
+# this process is. After kill -9 the directory stays; the smudge filter,
+# install.sh and the merge driver remove it once this process is gone
+# (lib.sh, sgf_sweep_work_dirs).
 GIT_DIR_ABS="$(git rev-parse --absolute-git-dir)"
 WORK="$(mktemp -d "${GIT_DIR_ABS}/sops-rekey.XXXXXX")"
 trap 'rm -rf "${WORK}"' EXIT
 trap 'exit 1' HUP INT TERM
-cp .sops.yaml "${WORK}/.sops.yaml"
+sgf_work_dir_owner >"${WORK}/pid"
+TREE="${WORK}/tree"
+mkdir "${TREE}"
+cp .sops.yaml "${TREE}/.sops.yaml"
 
 rekeyed=0
 unchanged=0
@@ -203,7 +209,7 @@ key_changes() {
 # could not check the file. --yes is never passed here.
 check_entry() {
 	local oid="$1" shown="$2" copy="$3" output status=0 after
-	output="$(sops --config "${WORK}/.sops.yaml" updatekeys --input-type "${STORE_FORMAT}" "${copy}" </dev/null 2>&1)" || status=$?
+	output="$(sops --config "${TREE}/.sops.yaml" updatekeys --input-type "${STORE_FORMAT}" "${copy}" </dev/null 2>&1)" || status=$?
 	after="$(git hash-object --no-filters -- "${copy}" 2>/dev/null)" || after=""
 	case "${output}" in
 	*"${CHANGES_HEADER}"*)
@@ -240,7 +246,7 @@ rekey_entry() {
 	case "${mode}:${stage}" in
 	120000:* | 160000:*) ;; # symlink or submodule: never filtered
 	*:0)
-		copy="${WORK}/${path}"
+		copy="${TREE}/${path}"
 		if ! mkdir -p "$(dirname "${copy}")" ||
 			! git cat-file blob "${oid}" >"${copy}"; then
 			echo "FAILED  ${shown}: could not copy the stored version (see the message above)" >&2
@@ -250,7 +256,7 @@ rekey_entry() {
 			failed=$((failed + 1))
 		elif [[ "${MODE}" == check ]]; then
 			check_entry "${oid}" "${shown}" "${copy}"
-		elif ! output="$(sops --config "${WORK}/.sops.yaml" updatekeys --yes --input-type "${STORE_FORMAT}" "${copy}" 2>&1)"; then
+		elif ! output="$(sops --config "${TREE}/.sops.yaml" updatekeys --yes --input-type "${STORE_FORMAT}" "${copy}" 2>&1)"; then
 			echo "FAILED  ${shown}: sops updatekeys said:" >&2
 			# sops names the copy it was given, with the raw name in its path:
 			# its control characters become "?" (an ESC would reach the

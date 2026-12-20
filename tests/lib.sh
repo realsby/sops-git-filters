@@ -356,6 +356,20 @@ plain_of_stored() {
 	fi
 }
 
+# hide_a_key <json|dotenv> <age recipient>   (a document sops wrote, on stdin)
+# The document with one more key, in key_groups next to the lists sops
+# wrote: a shape sops never writes, and in which it reads the lists only
+# (lib.sh, SGF_AWK_META). sops still decrypts it with the keys it had.
+hide_a_key() {
+	if [[ "$1" == "json" ]]; then
+		awk -v kg='"key_groups": [{"age": [{"recipient": "'"$2"'", "enc": "x"}]}],' \
+			'{ print } /"sops": \{$/ { print kg }'
+	else
+		cat
+		printf 'sops_key_groups__list_0__map_age__list_0__map_enc=x\nsops_key_groups__list_0__map_age__list_0__map_recipient=%s\n' "$2"
+	fi
+}
+
 # swap <old> <new>   (text on stdin) : the first <old> becomes <new>, as text
 swap() {
 	awk -v old="$1" -v new="$2" '!done && (i = index($0, old)) {
@@ -411,6 +425,11 @@ INSTALLED_CMD_PREFIX='"$(git rev-parse --git-common-dir)"/sops-git-filters'
 # mode_of <file> : permission bits as octal digits (GNU and BSD stat)
 mode_of() {
 	stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"
+}
+
+# group_of <file> : the numeric group of <file> (GNU and BSD stat)
+group_of() {
+	stat -c %g "$1" 2>/dev/null || stat -f %g "$1"
 }
 
 # ── What the file system can hold ────
