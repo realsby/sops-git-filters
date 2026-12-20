@@ -228,6 +228,10 @@ jobs:
       SGF_AGE_KEYS: ${{ matrix.keys }}
       # By digest: the tag is a mutable pointer.
       ALPINE_IMAGE: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+      # The container has no python: the test that runs a fake Vault on
+      # 127.0.0.1 with it skips itself, and may here.
+      ALLOW_SKIP: >-
+        test_rekey_check_sends_nothing_to_a_key_service
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -242,6 +246,7 @@ jobs:
             --volume "${RUNNER_TEMP}/tools:/tools:ro" \
             --env SGF_NO_SKIP=1 --env SGF_HOOK_RUNNER=prek \
             --env SGF_AGE_KEYS="${SGF_AGE_KEYS}" \
+            --env SGF_ALLOW_SKIP="${ALLOW_SKIP}" \
             "${ALPINE_IMAGE}" sh -euc '
               apk add --no-cache --quiet bash git
               # What this job is for: awk must be the one of busybox.
@@ -312,7 +317,8 @@ jobs:
           # strategy: the default of merge, rebase and cherry-pick since
           # 2.34, of stash pop since 2.37 (README, Requirements). prek runs
           # `git diff --no-relative` from 0.5.4 on, an option of git 2.28:
-          # the hook tests that commit through it skip themselves too.
+          # the hook tests that commit through it skip themselves too. The
+          # container has no python for the fake Vault of one rekey test.
           ALLOW_SKIP: >-
             test_guard_names_attr_tree_when_plaintext_is_staged
             test_layout_sparse_checkout
@@ -332,3 +338,4 @@ jobs:
             test_precommit_stash_keeps_unstaged_edits_of_a_secret
             test_precommit_guard_blocks_plaintext_in_a_clone_without_filters
             test_precommit_guard_from_the_manifest_of_a_hook_repository
+            test_rekey_check_sends_nothing_to_a_key_service

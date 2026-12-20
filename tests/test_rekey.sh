@@ -430,6 +430,106 @@ YAML
 	assert_contains "${OUT}" "          removed: https://vault.example.invalid:8200/v1/transit/keys/k"$'\n' "the Vault key removed"
 }
 
+# ── A fake Vault on 127.0.0.1 ────
+# fake_vault.py <log> <port file> : listens on a free port of 127.0.0.1,
+# writes the port to <port file>, and for every connection appends
+# "connection" and the first line of the request to <log>. It answers
+# 400, which the Vault client of sops does not retry. It stops when
+# <port file> is gone, and after five minutes in any case.
+FAKE_VAULT_PY='import os, socket, sys, time
+log, port_file = sys.argv[1], sys.argv[2]
+server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+server.bind(("127.0.0.1", 0))
+server.listen(16)
+server.settimeout(0.2)
+with open(port_file + ".tmp", "w") as f:
+    f.write(str(server.getsockname()[1]))
+os.replace(port_file + ".tmp", port_file)
+end = time.time() + 300
+while time.time() < end and os.path.exists(port_file):
+    try:
+        conn, _ = server.accept()
+    except socket.timeout:
+        continue
+    with open(log, "ab") as f:
+        f.write(b"connection\n")
+    conn.settimeout(2)
+    try:
+        request = conn.recv(65536)
+    except OSError:
+        request = b""
+    with open(log, "ab") as f:
+        f.write(request.split(b"\r\n", 1)[0] + b"\n")
+    try:
+        conn.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"errors\":[\"fake\"]}\n\n")
+    except OSError:
+        pass
+    conn.close()
+'
+
+# python_3 : the name of a python 3.3 or newer on PATH, or nothing
+python_3() {
+	local py
+	for py in python3 python; do
+		if command -v "${py}" >/dev/null 2>&1 &&
+			"${py}" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 3) else 1)' >/dev/null 2>&1; then
+			printf '%s\n' "${py}"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# --check sends nothing to a key service, also with a token at hand. A
+# blob names an age key and a Vault on 127.0.0.1, where a fake Vault
+# writes down every connection. `sops decrypt` of the same blob without
+# the age key does reach it: that shows the fake would see a request.
+FAKE_VAULT_PID=""
+test_rekey_check_sends_nothing_to_a_key_service() {
+	local py port vault oid i
+	py="$(python_3)" || skip "no python 3 on PATH to run a fake Vault on 127.0.0.1"
+	new_repo repo
+	printf '%s' "${FAKE_VAULT_PY}" >../fake_vault.py
+	: >../vault.log
+	"${py}" ../fake_vault.py ../vault.log ../vault.port </dev/null >../fake_vault.out 2>&1 &
+	FAKE_VAULT_PID=$!
+	trap 'rm -f ../vault.port; kill "${FAKE_VAULT_PID}" 2>/dev/null || true' EXIT
+	for ((i = 0; i < 100; i++)); do
+		[[ -s ../vault.port ]] && break
+		sleep 0.1
+	done
+	port="$(cat ../vault.port 2>/dev/null || true)"
+	[[ "${port}" =~ ^[0-9]+$ ]] || fail "the fake Vault did not start: $(cat ../fake_vault.out)"
+
+	vault='"hc_vault": [{"vault_address": "http://127.0.0.1:'"${port}"'", "engine_path": "transit", "key_name": "k", "created_at": "2026-01-01T00:00:00Z", "enc": "vault:v1:AAAA"}]'
+	oid="$(git cat-file blob "$(sops_blob_for_a 'A=1')" | swap '"age": [' "${vault}, \"age\": [" | git hash-object -w --stdin)"
+	git update-index --add --cacheinfo "100644,${oid},deploy.secret"
+	git commit -q -m "a secret for age and a Vault on 127.0.0.1"
+
+	cat >.sops.yaml <<YAML
+creation_rules:
+  - path_regex: .*
+    age: ${AGE_PUB_A}
+    hc_vault_transit_uri: http://127.0.0.1:${port}/v1/transit/keys/k
+YAML
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" VAULT_TOKEN=a-token-for-the-fake-vault "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "0" "rekey.sh --check exit status, the keys are equal"
+	# shellcheck disable=SC2119  # key A only: the Vault key goes
+	write_sops_yaml
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" VAULT_TOKEN=a-token-for-the-fake-vault "${TOOL}/rekey.sh" --check
+	assert_eq "${RC}" "1" "rekey.sh --check exit status, the Vault key removed"
+	assert_contains "${OUT}" "          removed: http://127.0.0.1:${port}/v1/transit/keys/k"$'\n' "the Vault key removed"
+	assert_eq "$(cat ../vault.log)" "" "what the fake Vault got during rekey.sh --check"
+
+	git cat-file blob "${oid}" >../blob.json
+	run env SOPS_AGE_KEY_FILE="${NO_KEY}" VAULT_TOKEN=a-token-for-the-fake-vault sops decrypt --input-type json --output-type binary ../blob.json
+	assert_ne "${RC}" "0" "sops decrypt without the age key"
+	assert_contains "$(cat ../vault.log)" "/v1/transit/decrypt/k" "what the fake Vault got from sops decrypt"
+
+	rm -f ../vault.port
+	wait "${FAKE_VAULT_PID}" 2>/dev/null || true
+}
+
 # With more than one key group, each key is named with its group, and a
 # change of the number of groups needed (shamir_threshold) is named too.
 test_rekey_check_names_the_key_group() {

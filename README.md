@@ -636,7 +636,7 @@ tests/run.sh            # everything
 tests/run.sh guard      # only the tests whose name contains "guard"
 ```
 
-Needs `git`, `sops` and `age-keygen` on PATH. Every test builds a throwaway repository with a throwaway age key. The runner restarts itself in an empty environment, so it reads nothing from your own git, sops or AWS configuration, and it never touches the network. `SGF_TOOL_DIR=<other checkout> tests/run.sh` runs the same tests against the scripts of another checkout, which is how a fix is shown to fail before and pass after. `SGF_AGE_KEYS=classic` or `pq` picks the kind of age key the tests make (X25519, or post-quantum, which needs age 1.3.0); not set, they take what `age-keygen` writes by itself.
+Needs `git`, `sops` and `age-keygen` on PATH. Every test builds a throwaway repository with a throwaway age key. The runner restarts itself in an empty environment, so it reads nothing from your own git, sops or AWS configuration, and it never touches the network: the one test that needs a key service runs a fake Vault on 127.0.0.1, with python 3, and skips itself where there is none. `SGF_TOOL_DIR=<other checkout> tests/run.sh` runs the same tests against the scripts of another checkout, which is how a fix is shown to fail before and pass after. `SGF_AGE_KEYS=classic` or `pq` picks the kind of age key the tests make (X25519, or post-quantum, which needs age 1.3.0); not set, they take what `age-keygen` writes by itself.
 
 Four tests drive the [pre-commit](https://pre-commit.com) framework (or `prek`) and are skipped when neither is on PATH. Two of them check `.pre-commit-hooks.yaml`: the framework validates it, and a repository set up as installation option C takes the guard from it. `SGF_HOOK_RUNNER=prek` picks the one to use, and `SGF_NO_SKIP=1` turns a skipped test into a failure, except for the tests that `SGF_ALLOW_SKIP` names (test names, separated by spaces). A selection that matches no test fails too. A test of something the system at hand lacks skips itself: a git feature newer than that git, Unix file modes, symbolic links, a file name the file system cannot hold.
 
@@ -647,10 +647,10 @@ A second workflow (`.github/workflows/rolling.yml`) runs the suite every Saturda
 Three more jobs run the suite where the scripts meet other tools, also with both kinds of key. They are not required checks.
 
 - **Windows**, in Git Bash, with the Windows builds of `git`, `sops`, `age` and `prek`. The tests of what NTFS does not have skip themselves (file modes, symbolic links, file names with `:` and the like, see [Limitations](#limitations)).
-- **Alpine Linux**, where `awk`, `sed`, `grep`, `find` and the rest are busybox. The job checks that `awk` is busybox's.
+- **Alpine Linux**, where `awk`, `sed`, `grep`, `find` and the rest are busybox. The job checks that `awk` is busybox's. It has no python, so the test with the fake Vault skips itself.
 - **git 2.18**, the oldest git the scripts support: the git package of Alpine 3.8, with bash 4.4 and busybox 1.28. The job checks the version. The tests of what needs a newer git skip themselves (see [Requirements](#requirements)), and so do the hook tests that commit through `prek`, which from 0.5.4 on runs `git diff --no-relative` (git 2.28).
 
-In the Windows and git 2.18 jobs `SGF_ALLOW_SKIP` names the tests that may skip there, one by one: any other test that skips itself still fails the job.
+In the Windows, Alpine and git 2.18 jobs `SGF_ALLOW_SKIP` names the tests that may skip there, one by one: any other test that skips itself still fails the job.
 
 ## Code review by Greptile
 
