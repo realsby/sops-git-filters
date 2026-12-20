@@ -451,7 +451,10 @@ function shown(k) {
 # split(), so string contents (the megabytes of "data") are never
 # walked character by character; only the few characters between
 # strings are. A JSON string cannot hold a raw newline, so no string
-# spans two lines.
+# spans two lines. A string with escaped quotes (\") comes out of the
+# split in pieces: open_ended() finds where it ends and joined() puts it
+# back together, neither in time that grows with the square of its
+# length.
 #
 # With -v explain=1 it prints the reason for a refusal (a few words,
 # no content of the document) instead of the kind.
@@ -624,11 +627,36 @@ function outside(s,    c) {
 
 # True when s ends in an odd number of backslashes: the double quote
 # that followed it in the line was escaped and belongs to the string.
-function open_ended(s,    n, k) {
+# The backslashes are counted with one match(), from the last other
+# character. One substr() per backslash made a long run of them take
+# time that grows with the square of its length: in some awks (that of
+# macOS, busybox) each substr() reads the whole string.
+function open_ended(s,    n) {
 	n = length(s)
-	k = 0
-	while (n > 0 && substr(s, n, 1) == "\\") { k++; n-- }
-	return k % 2
+	if (substr(s, n, 1) != "\\") return 0
+	return (match(s, /[^\\]\\*$/) ? n - RSTART : n) % 2
+}
+
+# The string that split() cut into part[f..l] at its escaped quotes,
+# with those quotes put back. The pieces are joined four at a time, then
+# in pairs, level by level, so each character is copied about log2 of
+# their number times. Added one piece at a time, the string was copied
+# once per piece: with 400 KB of \" that took seconds. What a level has
+# joined is deleted, and so is the result once it is returned: no copy
+# stays in Piece for the rest of the document.
+function joined(f, l,    i, j, n, s) {
+	n = 0
+	for (i = f; i + 3 <= l; i += 4) Piece[++n] = part[i] "\"" part[i + 1] "\"" part[i + 2] "\"" part[i + 3]
+	while (i <= l) Piece[++n] = part[i++]
+	while (n > 1) {
+		j = 0
+		for (i = 1; i <= n; i += 2) Piece[++j] = (i < n) ? Piece[i] "\"" Piece[i + 1] : Piece[i]
+		for (i = j + 1; i <= n; i++) delete Piece[i]
+		n = j
+	}
+	s = Piece[1]
+	delete Piece[1]
+	return s
 }
 
 failed { next }
@@ -650,13 +678,12 @@ depth == 1 && ndoc == 0 && $0 !~ /^[ \t\r]*($|"data")/ {
 	for (i = 1; i <= n && !failed; i++) {
 		if (!instr) {
 			outside(part[i])
-			if (i < n) { instr = 1; more = 0 }
+			if (i < n) { instr = 1; first = i + 1 }
 			continue
 		}
-		str = more ? str "\"" part[i] : part[i]
 		if (i == n) { fail("it is not valid JSON"); break }
-		if (open_ended(part[i])) { more = 1; continue }
-		on_string(str)
+		if (open_ended(part[i])) continue
+		on_string(i == first ? part[i] : joined(first, i))
 		instr = 0
 	}
 }
