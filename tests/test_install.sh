@@ -802,3 +802,142 @@ test_install_with_the_example_attributes_and_autocrlf() {
 	assert_eq "$(cr_bytes .env)" "0" "CR bytes after the checkout"
 	assert_eq "$(git status --porcelain)" "" "git status"
 }
+
+# ── A secret in clear that a killed install.sh left behind ────
+# install.sh writes the plaintext of a secret into a new file next to
+# the installed copy and renames it over the working copy. Killed in
+# between (kill -9, a power loss), it leaves that file. The next
+# install.sh and the next checkout of a secret remove it once its run
+# is over. The file of a run that is alive stays.
+
+# plaintext_left_behind <installed dir> : a file of a run that is over,
+# one of a run that is alive, one from years ago, and two with the name
+# install.sh of v4.1.0 and v5.0.0 gave them (no process id): one of half
+# an hour ago, one of now. Sets PLAIN_LIVE_PID, the process that stands
+# for the run that is alive: kill it at the end.
+PLAIN_LIVE_PID=""
+plaintext_left_behind() {
+	local gone
+	sleep 60 &
+	PLAIN_LIVE_PID=$!
+	(:) &
+	gone=$!
+	wait "${gone}"
+	printf 'A=what a killed run left\n' >"$1/plaintext.${gone}.DEAD01"
+	printf 'A=the run is about to rename this\n' >"$1/plaintext.${PLAIN_LIVE_PID}.LIVE01"
+	printf 'A=from years ago\n' >"$1/plaintext.${PLAIN_LIVE_PID}.OLD001"
+	touch -t 202001010000 "$1/plaintext.${PLAIN_LIVE_PID}.OLD001"
+	printf 'A=what a killed run of v5.0.0 left\n' >"$1/plaintext.OLDNAM"
+	touch -t "$(minutes_ago 30)" "$1/plaintext.OLDNAM"
+	printf 'A=a run of v5.0.0 is about to rename this\n' >"$1/plaintext.NEWNAM"
+}
+
+# assert_plaintext_swept <installed dir> <who> : what plaintext_left_behind
+# made, after a sweep
+assert_plaintext_swept() {
+	assert_eq "$(cd "$1" && echo plaintext.*)" "plaintext.${PLAIN_LIVE_PID}.LIVE01 plaintext.NEWNAM" "$2: the files that are left"
+}
+
+test_install_removes_the_plaintext_a_killed_run_left_behind() {
+	new_repo repo
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "a secret"
+	plaintext_left_behind "$(installed_dir)"
+
+	run "${TOOL}/install.sh"
+	local first_rc="${RC}" first="${OUT}"
+	run "${TOOL}/install.sh"
+	kill "${PLAIN_LIVE_PID}" 2>/dev/null || true
+	assert_not_contains "${OUT}" "Removed" "a second run of install.sh"
+	RC="${first_rc}"
+	OUT="${first}"
+	assert_eq "${RC}" "0" "install.sh exit status"
+	assert_plaintext_swept "$(installed_dir)" "install.sh"
+	assert_contains "${OUT}" ".DEAD01: an install.sh that was killed left it behind, with a secret in clear." "install.sh names what it removed"
+	assert_contains "${OUT}" ".OLD001: an install.sh that was killed left it behind" "install.sh names what it removed"
+	assert_contains "${OUT}" "plaintext.OLDNAM: an install.sh that was killed left it behind" "install.sh names what it removed"
+	assert_not_contains "${OUT}" "LIVE01" "install.sh output"
+	assert_not_contains "${OUT}" "NEWNAM" "install.sh output"
+	assert_not_contains "${OUT}" "A=what a killed run left" "install.sh output"
+}
+
+test_install_a_checkout_removes_the_plaintext_a_killed_run_left_behind() {
+	new_repo repo
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "a secret"
+	plaintext_left_behind "$(installed_dir)"
+
+	rm .env
+	run git checkout -- .env
+	kill "${PLAIN_LIVE_PID}" 2>/dev/null || true
+	assert_eq "${RC}" "0" "git checkout exit status"
+	assert_eq "${OUT}" "" "git checkout output"
+	assert_eq "$(cat .env)" "A=1" "working copy"
+	assert_plaintext_swept "$(installed_dir)" "the smudge filter"
+}
+
+# The real thing: install.sh is killed at the rename. The file it leaves
+# holds the secret and the process id of that run, and the next run
+# removes it and decrypts the working copy.
+test_install_killed_at_the_rename_leaves_a_file_the_next_run_removes() {
+	local left
+	new_repo origin
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "a secret"
+	cd ..
+	fresh_clone origin clone
+	stub ../fakebin mv <<'STUB'
+case " $* " in
+*"/plaintext."*)
+	kill -9 "${PPID}"
+	exit 137
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
+	assert_ne "${RC}" "0" "install.sh exit status when it is killed"
+	left="$(cd "$(installed_dir)" && echo plaintext.*)"
+	case "${left}" in
+	plaintext.*[!0-9]*.?????? | plaintext.*" "*) fail "what the killed run left: [${left}]" ;;
+	plaintext.[0-9]*.??????) ;;
+	*) fail "what the killed run left: [${left}]" ;;
+	esac
+	assert_eq "$(cat "$(installed_dir)/${left}")" "A=1" "the file the killed run left"
+	assert_contains "$(cat .env)" "ENC[AES256_GCM,data:" "the working copy after the kill"
+
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "0" "install.sh exit status of the next run"
+	assert_contains "${OUT}" "${left}: an install.sh that was killed left it behind, with a secret in clear." "install.sh names what it removed"
+	assert_eq "$(find "$(installed_dir)" -name 'plaintext.*')" "" "files left next to the installed copy"
+	assert_eq "$(cat .env)" "A=1" "the working copy"
+	assert_eq "$(git status --porcelain)" "" "git status"
+}
+
+# Only next to an installed copy: a directory without the file INSTALLED
+# (a checkout of the tool, say) keeps its files, whatever their name and
+# age. And a file that is no plaintext.* file stays next to the
+# installed copy.
+test_install_plaintext_sweep_leaves_other_directories_alone() {
+	local gone
+	load_lib
+	(:) &
+	gone=$!
+	wait "${gone}"
+	mkdir checkout installed
+	printf 'installed=5.0.0\n' >installed/INSTALLED
+	printf 'notes\n' >"checkout/plaintext.${gone}.NOTES1"
+	printf 'notes\n' >checkout/plaintext.txt
+	touch -t 202001010000 "checkout/plaintext.${gone}.NOTES1" checkout/plaintext.txt
+	printf 'A=1\n' >"installed/plaintext.${gone}.DEAD01"
+	printf 'x\n' >installed/lib.sh
+	touch -t 202001010000 installed/lib.sh
+	assert_eq "$(sgf_sweep_plaintext "${PWD}/checkout")" "" "what the sweep removed in a directory without INSTALLED"
+	assert_eq "$(cd checkout && echo plaintext.*)" "plaintext.${gone}.NOTES1 plaintext.txt" "the files of that directory"
+	assert_eq "$(sgf_sweep_plaintext "${PWD}/installed")" "${PWD}/installed/plaintext.${gone}.DEAD01" "what the sweep removed next to an installed copy"
+	assert_eq "$(cd installed && echo *)" "INSTALLED lib.sh" "the files next to the installed copy"
+	assert_eq "$(sgf_sweep_plaintext "")" "" "what the sweep removed without a directory"
+}
