@@ -332,6 +332,9 @@ kms_doc() {
 preflight_kms_context() { # <format>
 	local format="$1" name names=(a b c d e f)
 	new_repo repo "${format}"
+	# The KMS key of these files is one this clone allows: preflight.sh
+	# starts sops for no other (tests/test_allow.sh).
+	git config --local --add sops-git-filters.allow "kms arn:aws:kms:eu-central-1:111111111111:*"
 	kms_doc "${format}" "1 team-a 1 1.0.0" 1 >../a
 	kms_doc "${format}" "2 team-a 1 1.0.0" 1 >../b
 	kms_doc "${format}" "1 team-b 1 1.0.0" 1 >../c

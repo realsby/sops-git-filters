@@ -29,9 +29,14 @@
 # ║                core.attributesFile or the system file can change ║
 # ║                the filter attribute of a path (the lines the     ║
 # ║                guard blocks on)                                  ║
+# ║    services    the list of key services sops may contact here    ║
+# ║                (sops-git-filters.allow) is set: its values, and  ║
+# ║                where git reads each from. "any", which switches  ║
+# ║                the list off, is a warning                        ║
 # ║                                                                  ║
-# ║  Left to the other scripts: decryption (preflight.sh), the blobs ║
-# ║  in the index (encryption-guard.sh), file modes                  ║
+# ║  Left to the other scripts: decryption, and whether a tracked    ║
+# ║  secret names a key service outside that list (preflight.sh),    ║
+# ║  the blobs in the index (encryption-guard.sh), file modes        ║
 # ║  (harden-permissions.sh).                                        ║
 # ║                                                                  ║
 # ║  Output, on stdout: one line per check, which starts with ok,    ║
@@ -392,6 +397,46 @@ elif [[ -n "${ATTR_SOURCE}" ]]; then
 	report warn attributes "the attributes git add uses may not be those of .gitattributes" "${ATTR_SOURCE}"
 else
 	report ok attributes "no line in info/attributes, core.attributesFile or the system file changes the filter"
+fi
+
+# ── services ────
+# The key services sops may contact in this clone (lib.sh, "The key
+# services a clone may contact"): the values git reads for
+# sops-git-filters.allow, from whatever config file, each with the place
+# it comes from. install.sh leaves every clone with a list: it writes one
+# on its first run, unless git reads one already. So a clone without one
+# is not set up as install.sh sets it up, and until it is, sops is
+# started for no file that names a key service. "any" is a warning: the
+# list is off, and install.sh keeps it that way. Which files name what is
+# left to preflight.sh and install.sh, which read the blobs.
+SERVICES=()
+SERVICES_ANY=0
+SERVICES_NAMED=0
+while IFS= read -r line; do
+	[[ -n "${line}" ]] || continue
+	# "<origin>" TAB "<value>": file:.git/config, command line:, ...
+	value="${line#*$'\t'}"
+	origin="${line%%$'\t'*}"
+	read -r first rest <<<"${value}" || true
+	[[ "${first}" != "any" || -n "${rest}" ]] || SERVICES_ANY=1
+	[[ "${first}" == "none" && -z "${rest}" ]] || SERVICES_NAMED=1
+	sgf_quote_name "${value}  (${origin})"
+	SERVICES+=("${REPLY}")
+done < <(git -C "${TARGET_ROOT}" config --show-origin --get-all "${SGF_ALLOW_KEY}" 2>/dev/null || true)
+if [[ "${#SERVICES[@]}" -eq 0 ]]; then
+	report FAIL services "no list of key services is set (${SGF_ALLOW_KEY})" \
+		"Until there is one, sops is started for no file that names a key service (age and PGP" \
+		"keys need none). Run install.sh: it writes the list from the secrets of the default" \
+		"branch (README, \"Allowed key services\")."
+elif [[ "${SERVICES_ANY}" -eq 1 ]]; then
+	report warn services "the list of key services is off (${SGF_ALLOW_KEY} holds \"any\")" "${SERVICES[@]}" \
+		"sops is started for every key service a file names, as before v5.0.0: also a file of a" \
+		"branch you only fetched. To switch the list on: git config --unset ${SGF_ALLOW_KEY} '^any\$'" \
+		"in the file that holds it (README, \"Allowed key services\")."
+elif [[ "${SERVICES_NAMED}" -eq 0 ]]; then
+	report ok services "sops may contact no key service (${SGF_ALLOW_KEY}): age and PGP keys need none" "${SERVICES[@]}"
+else
+	report ok services "sops may contact only the key services these values allow (${SGF_ALLOW_KEY})" "${SERVICES[@]}"
 fi
 
 # ── The line for a program ────

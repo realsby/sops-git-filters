@@ -35,9 +35,15 @@
 # ║              (they were not checked) and about attribute lines   ║
 # ║              that no commit carries still go to stderr           ║
 # ║                                                                  ║
+# ║  A file that names a key service outside the list of this clone  ║
+# ║  (the git setting sops-git-filters.allow, lib.sh) fails the      ║
+# ║  check as a missing key does, and sops is not started for it:    ║
+# ║  the filters would stop at it too.                               ║
+# ║                                                                  ║
 # ║  Exit status:                                                    ║
 # ║    0  decryption works (or no SOPS-managed file is tracked)      ║
-# ║    1  sops could not decrypt: do not pull, check out or rebase   ║
+# ║    1  sops could not decrypt, or a file names a key service this ║
+# ║       clone does not allow: do not pull, check out or rebase     ║
 # ║    2  the check could not run or is incomplete (not a            ║
 # ║       repository, sops missing, the index or a blob unreadable)  ║
 # ╚══════════════════════════════════════════════════════════════════╝
@@ -93,6 +99,9 @@ case "${STORE_FORMAT}" in
 json) DECRYPT_ARGS=(--input-type json --output-type binary) ;;
 dotenv) DECRYPT_ARGS=(--input-type dotenv --output-type dotenv) ;;
 esac
+# The key services this clone allows (lib.sh), read once before sops is
+# started for anything.
+sgf_allow_load "${TARGET_ROOT}"
 
 # access_of <format>   (SOPS document on stdin)
 # Prints everything in the metadata of a document that decides who can
@@ -214,6 +223,17 @@ while IFS= read -r -d '' record; do
 	seen_sets="${seen_sets}|${set_id}|"
 
 	checked=$((checked + 1))
+	# The filters start sops only for key services this clone allows, and
+	# so does this check: a file that names another one would stop a
+	# checkout as surely as a missing key.
+	if ! refused="$(sgf_blob_services_refused "${STORE_FORMAT}" "${sha}" "${TARGET_ROOT}")"; then
+		failed=$((failed + 1))
+		{
+			echo "preflight: ${shown} names a key service that this clone does not allow:"
+			sgf_refusal "  " "${refused}"
+		} >&2
+		continue
+	fi
 	# sops' own message is the reason, so its stderr is left alone.
 	if git -C "${TARGET_ROOT}" cat-file blob "${sha}" |
 		sops decrypt "${DECRYPT_ARGS[@]}" --filename-override "${path}" >/dev/null; then

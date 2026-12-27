@@ -53,11 +53,11 @@ esac
 # pinned_sha256 <tool>-<version>-<os>-<arch>
 pinned_sha256() {
 	case "$1" in
-	sops-3.12.1-linux-amd64) echo cf3136d20a6004405c986a48e179c3c7a731f777fbf105a37bd5dac5c9047100 ;;
-	sops-3.12.1-linux-arm64) echo c7904d07bf1fb3ffdc329b0103ce70ff6a884aa7af7931427402bea0c09cc522 ;;
-	sops-3.12.1-darwin-arm64) echo 3a23c388e2d7b9beff306f4817d197698b1d9ddf01c10020470c94225435e901 ;;
-	sops-3.12.1-darwin-amd64) echo d6d296499e08d62325d933e4572fe8b6b9b11d0c08ee00d09b518a2731814c7b ;;
-	sops-3.12.1-windows-amd64) echo 161eff06643ca77cc0585099e0888d04897827162fd62bdb79cc1bcff933330f ;;
+	sops-3.13.0-linux-amd64) echo f2e5ed5e57376789b0e12793adc848e54c2338906e51392246dd03461b320157 ;;
+	sops-3.13.0-linux-arm64) echo ca39dc61be763583c12690e4c55883449c6997274f5c24757f1fd86f7e47acd8 ;;
+	sops-3.13.0-darwin-arm64) echo f2ec6a0f5f22aaef3723e5898d921751bc113834dd3d3b1af9c59ca18794069c ;;
+	sops-3.13.0-darwin-amd64) echo 9020a2369bb348fc94cbaddc086c2e6b0b86c83beef0d5ac6e60d7db6d8c257f ;;
+	sops-3.13.0-windows-amd64) echo b71e99f7701502c32d8d919ebccb89bb895a27837218402b61c7318c774bd409 ;;
 	sops-3.13.3-linux-amd64) echo e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b ;;
 	sops-3.13.3-linux-arm64) echo 53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77 ;;
 	sops-3.13.3-darwin-arm64) echo b97c0d434aab577dc40310e8d22ff9e45eef4c80638ab978daae9b4681c59286 ;;

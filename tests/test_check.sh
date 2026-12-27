@@ -49,7 +49,7 @@ test_check_a_clone_set_up_by_install() {
 	check_clone
 	assert_eq "${RC}" "0" "check.sh exit status"
 	local name
-	for name in sops settings copy hooks attributes; do
+	for name in sops settings copy hooks attributes services; do
 		assert_contains "${OUT}" "ok    ${name}" "check ${name}"
 	done
 	assert_contains "${OUT}" "installed=$(tool_version) checkout=$(tool_version)" "both versions"
@@ -82,7 +82,7 @@ test_check_a_clone_where_install_never_ran() {
 	assert_contains "${OUT}" "installed=none checkout=$(tool_version)" "versions"
 	assert_contains "${OUT}" "FAIL  hooks" "hooks"
 	assert_contains "${OUT}" "missing: post-checkout post-merge post-rewrite post-applypatch post-commit" "hooks"
-	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: fail settings copy hooks" "the last line"
+	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: fail settings copy hooks services" "the last line"
 	[[ ! -e "$(installed_dir)" ]] || fail "check.sh created the installed copy"
 	assert_eq "$(head -c 1 .env)" "{" "the working copy is still ciphertext"
 
@@ -200,12 +200,12 @@ case " $* " in
 esac
 exec "${REAL}" "$@"
 STUB
-	run env PATH="${PWD}/../fakebin:${PATH}" FAKE_SOPS_VERSION=3.11.0 "${TOOL}/check.sh"
-	assert_eq "${RC}" "1" "check.sh exit status with sops 3.11.0"
-	assert_contains "${OUT}" "FAIL  sops        sops 3.11.0 is too old: 3.12.1 or newer is needed" "sops"
+	run env PATH="${PWD}/../fakebin:${PATH}" FAKE_SOPS_VERSION=3.12.2 "${TOOL}/check.sh"
+	assert_eq "${RC}" "1" "check.sh exit status with sops 3.12.2"
+	assert_contains "${OUT}" "FAIL  sops        sops 3.12.2 is too old: 3.13.0 or newer is needed" "sops"
 	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: fail sops" "the last line"
-	run env PATH="${PWD}/../fakebin:${PATH}" FAKE_SOPS_VERSION=3.12.1 "${TOOL}/check.sh"
-	assert_eq "${RC}" "0" "check.sh exit status with sops 3.12.1"
+	run env PATH="${PWD}/../fakebin:${PATH}" FAKE_SOPS_VERSION=3.13.0 "${TOOL}/check.sh"
+	assert_eq "${RC}" "0" "check.sh exit status with sops 3.13.0"
 }
 
 # ── The hooks ────
@@ -411,6 +411,46 @@ STUB
 	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/check.sh"
 	assert_eq "${RC}" "1" "check.sh exit status with a failed check besides"
 	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: fail settings" "the last line"
+}
+
+# ── The list of key services ────
+# check.sh names the values git reads for sops-git-filters.allow and
+# where each comes from. A clone without a list is not set up; "any",
+# which switches the list off, is a warning.
+test_check_the_list_of_key_services() {
+	local key=sops-git-filters.allow
+	new_repo repo
+	check_clone
+	assert_eq "${RC}" "0" "check.sh exit status with the list of install.sh"
+	assert_contains "${OUT}" "ok    services    sops may contact no key service (${key}): age and PGP keys need none"$'\n'"                  none  (file:.git/config)"$'\n' "services, with the list of install.sh"
+
+	# A value of the clone, and one from another place.
+	git config --local --add "${key}" "kms arn:aws:kms:eu-central-1:111111111111:*"
+	run env_with_config "${key}" "hc_vault https://vault.example.invalid:8200" "${TOOL}/check.sh"
+	assert_eq "${RC}" "0" "check.sh exit status with two key services"
+	assert_contains "${OUT}" "ok    services    sops may contact only the key services these values allow (${key})" "services"
+	assert_contains "${OUT}" "                  kms arn:aws:kms:eu-central-1:111111111111:*  (file:.git/config)"$'\n' "the value of the clone"
+	assert_contains "${OUT}" "                  hc_vault https://vault.example.invalid:8200  (command line:)"$'\n' "the value given for the run"
+	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: ok" "the last line"
+
+	# "any": the list is off.
+	git config --local --add "${key}" any
+	check_clone
+	assert_eq "${RC}" "0" "check.sh exit status with any"
+	assert_contains "${OUT}" "warn  services    the list of key services is off (${key} holds \"any\")" "services, with any"
+	assert_contains "${OUT}" "                  any  (file:.git/config)"$'\n' "the value"
+	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: warn services" "the last line"
+
+	# No list: install.sh has to run, and writes one.
+	git config --local --unset-all "${key}"
+	check_clone
+	assert_eq "${RC}" "1" "check.sh exit status without a list"
+	assert_contains "${OUT}" "FAIL  services    no list of key services is set (${key})" "services, without a list"
+	assert_eq "$(printf '%s\n' "${OUT}" | tail -1)" "result: fail services" "the last line"
+	"${TOOL}/install.sh" >/dev/null
+	check_clone
+	assert_eq "${RC}" "0" "check.sh exit status after install.sh"
+	assert_contains "${OUT}" "ok    services" "services, after install.sh"
 }
 
 # ── Arguments ────
