@@ -2263,7 +2263,7 @@ sgf_cache_sweep() {
 # files), and nothing is written anywhere else. A directory of another
 # user is never taken.
 sgf_left_behind() {
-	local pid="" host="" kind="" rest="" answer
+	local pid="" host="" kind="" rest=""
 	[[ -d "$1" && ! -L "$1" && -O "$1" ]] || return 1
 	if [[ -f "$1/pid" && ! -L "$1/pid" ]]; then
 		IFS=' ' read -r pid host kind rest 2>/dev/null <"$1/pid" || true
@@ -2274,14 +2274,26 @@ sgf_left_behind() {
 		return
 		;;
 	esac
-	# A pid file of before 4.1.0 holds the process id alone.
-	if [[ (-z "${host}" || "${host}" == "${HOSTNAME:-}") && (-z "${kind}" || "${kind}" == "${OSTYPE:-}") ]] &&
-		! answer="$(kill -0 "${pid}" 2>&1)"; then
-		case "${answer}" in
-		*"No such process"*) return 0 ;;
-		esac
-	fi
+	! sgf_process_gone "${pid}" "${host}" "${kind}" || return 0
 	[[ -n "$(find "$1" -maxdepth 0 -mmin +1440 2>/dev/null)" ]]
+}
+
+# sgf_process_gone <process id> <host name> <OSTYPE> : true when kill -0
+# says "No such process", on the same host and the same kind of system
+# (an empty host name or OSTYPE counts as the same: a pid file of before
+# 4.1.0 holds the process id alone). Any other answer, and a process id
+# that is no number, count as running (sgf_left_behind).
+sgf_process_gone() {
+	local answer
+	case "$1" in
+	"" | *[!0-9]*) return 1 ;;
+	esac
+	[[ (-z "$2" || "$2" == "${HOSTNAME:-}") && (-z "$3" || "$3" == "${OSTYPE:-}") ]] || return 1
+	! answer="$(kill -0 "$1" 2>&1)" || return 1
+	case "${answer}" in
+	*"No such process"*) return 0 ;;
+	esac
+	return 1
 }
 
 # sgf_work_dir_owner : the line a run writes into the file "pid" of its

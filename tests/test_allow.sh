@@ -1024,11 +1024,18 @@ test_allow_install_checks_local_attributes_against_the_default_branch() {
 	assert_eq "$(the_list)" "kms ${KMS_ARN}" "the list without the line"
 }
 
-# One first list at a time: while another run holds the lock (its
-# process is alive), install.sh writes nothing, installs nothing and
-# leaves that lock alone. Once that run is over, the lock is taken over.
-test_allow_install_writes_no_first_list_while_another_run_does() {
-	local lock pid
+# left_values : the values that runs of install.sh left in sections of
+# their own, one per line
+left_values() {
+	git config --local --get-regexp '^sops-git-filters-first-list\.' | sed 's/^.*\.allow //' || true
+}
+
+# Each run writes into a section of its own. The section of a run that
+# is going on (its process is alive) is left alone, and so is the
+# section of a run on another host, which cannot be asked. The section
+# of a run that is over is removed.
+test_allow_install_leaves_the_section_of_another_run_alone() {
+	local pid live gone away
 	new_repo origin
 	printf 'A=1\n' >.env
 	git add .env
@@ -1037,34 +1044,32 @@ test_allow_install_writes_no_first_list_while_another_run_does() {
 	stored .env | with_kms_key "${KMS_ARN}" | commit_blob .env "re-keyed for a KMS key"
 	cd ..
 	fresh_clone origin clone
-	lock="$(git rev-parse --git-common-dir)/sops-git-filters-first-list.lock"
-	mkdir "${lock}"
-	printf '%s %s %s\n' "$$" "${HOSTNAME:-}" "${OSTYPE:-}" >"${lock}/pid"
-	run "${TOOL}/install.sh"
-	assert_eq "${RC}" "1" "install.sh exit status while another run holds the lock"
-	assert_contains "${OUT}" "Error: another run of install.sh is writing the first list of key services of this clone" "install.sh message"
-	assert_contains "${OUT}" "No list of key services was written, and nothing was installed." "install.sh says what it did not do"
-	assert_eq "$(the_list)" "" "the list while another run holds the lock"
-	assert_eq "$(cat "${lock}/pid")" "$$ ${HOSTNAME:-} ${OSTYPE:-}" "the lock of the other run"
-	[[ ! -e "$(installed_dir)" ]] || fail "install.sh installed the copy while another run held the lock"
-
-	# The other run is over: its process is gone.
 	sh -c 'exit 0' &
 	pid=$!
 	wait "${pid}" || true
-	printf '%s %s %s\n' "${pid}" "${HOSTNAME:-}" "${OSTYPE:-}" >"${lock}/pid"
+	live="sops-git-filters-first-list.$$ ${HOSTNAME:-} ${OSTYPE:-} 1"
+	gone="sops-git-filters-first-list.${pid} ${HOSTNAME:-} ${OSTYPE:-} 2"
+	away="sops-git-filters-first-list.${pid} elsewhere.invalid ${OSTYPE:-} 3"
+	git config --local --add "${live}.allow" "$(service_line gcp_kms)"
+	git config --local --add "${gone}.allow" "$(service_line hckms)"
+	git config --local --add "${away}.allow" "$(service_line azure_kv)"
 	run "${TOOL}/install.sh"
-	assert_eq "${RC}" "0" "install.sh exit status once the other run is over"
+	assert_eq "${RC}" "0" "install.sh exit status"
 	assert_eq "$(the_list)" "kms ${KMS_ARN}" "the list"
-	[[ ! -e "${lock}" ]] || fail "the lock is still there after the first list"
+	assert_eq "$(git config --local --get-all "${live}.allow" || true)" "$(service_line gcp_kms)" "the section of the run that is going on"
+	assert_eq "$(git config --local --get-all "${gone}.allow" || true)" "" "the section of the run that is over"
+	assert_eq "$(git config --local --get-all "${away}.allow" || true)" "$(service_line azure_kv)" "the section of the run on another host"
+	assert_eq "$(cat .env)" "A=1" ".env was decrypted"
 }
 
 # A first list that cannot be made whole is not written: no later run
 # adds to a list, so a key service left out would stay left out. A
 # secret of the default branch that git cannot read (a partial clone
 # without a connection, when the branch that is checked out has no such
-# file), a list that git config could write only half of, and a run
-# killed between two values.
+# file), a list that git config could write only half of, values that
+# another run took away while this one wrote, and a run killed between
+# two values. A run that finds the list of another one when its own
+# values are written keeps that list.
 test_allow_install_writes_no_list_it_could_not_finish() {
 	local missing
 	new_repo origin
@@ -1093,11 +1098,19 @@ missing:*" cat-file "*" ${SGF_MISSING} "*)
 	echo "fatal: unable to read ${SGF_MISSING} (a stand-in: the object is not here)" >&2
 	exit 128
 	;;
-half:*" config --local --add sops-git-filters-first-list.allow gcp_kms "*)
+half:*" config --local --add sops-git-filters-first-list."*".allow gcp_kms "*)
 	echo "error: could not lock config file .git/config (a stand-in)" >&2
 	exit 255
 	;;
-kill:*" config --local --add sops-git-filters-first-list.allow gcp_kms "*)
+changed:*" config --local --add sops-git-filters-first-list."*".allow gcp_kms "*)
+	# A run that took this one for a run that is over.
+	"${REAL}" "$1" "$2" config --local --remove-section "${6%.allow}"
+	;;
+other:*" config --local --add sops-git-filters-first-list."*".allow gcp_kms "*)
+	# A run that wrote its list in the meantime.
+	"${REAL}" "$1" "$2" config --local --add sops-git-filters.allow "${SGF_OTHER_LIST}"
+	;;
+kill:*" config --local --add sops-git-filters-first-list."*".allow gcp_kms "*)
 	kill -9 "${PPID}"
 	exit 137
 	;;
@@ -1121,25 +1134,42 @@ STUB
 	assert_contains "${OUT}" "Error: cannot write ${ALLOW_KEY} into .git/config" "install.sh message"
 	assert_contains "${OUT}" "No list of key services was written."$'\n'"Nothing was installed." "install.sh says what it did not do"
 	assert_eq "$(the_list)" "" "the list: the first value was taken back"
-	assert_eq "$(git config --local --get-all sops-git-filters-first-list.allow || true)" "" "the values written so far"
+	assert_eq "$(left_values)" "" "the values written so far"
 	[[ ! -e "$(installed_dir)" ]] || fail "install.sh installed the copy with half a list"
+
+	# Another run removes the values written so far.
+	run env SGF_STUB_MODE=changed PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
+	assert_eq "${RC}" "1" "install.sh exit status when another run changed its values"
+	assert_contains "${OUT}" "Error: another run of install.sh changed the values this one wrote for the first list of key services." "install.sh message"
+	assert_contains "${OUT}" "No list of key services was written."$'\n'"Nothing was installed." "install.sh says what it did not do"
+	assert_eq "$(the_list)" "" "the list: what was left of the values is not the list"
+	assert_eq "$(left_values)" "" "the values written"
+	[[ ! -e "$(installed_dir)" ]] || fail "install.sh installed the copy with values another run changed"
 
 	# Killed between two values: the list is still not there, and the
 	# values written so far are not the list. The next run starts over.
 	run env SGF_STUB_MODE=kill PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
 	assert_ne "${RC}" "0" "install.sh exit status when it is killed"
 	assert_eq "$(the_list)" "" "the list after a kill"
-	assert_eq "$(git config --local --get-all sops-git-filters-first-list.allow || true)" "kms ${KMS_ARN}" "the values written before the kill"
+	assert_eq "$(left_values)" "kms ${KMS_ARN}" "the values written before the kill"
 	[[ ! -e "$(installed_dir)" ]] || fail "install.sh installed the copy before the kill"
 
 	# With a git that works: the whole list.
 	run "${TOOL}/install.sh"
 	assert_eq "${RC}" "0" "install.sh exit status with a git that works"
 	assert_eq "$(the_list)" "kms ${KMS_ARN}"$'\n'"$(service_line gcp_kms)" "the list"
-	assert_eq "$(git config --local --get-all sops-git-filters-first-list.allow || true)" "" "what the killed run left"
-	[[ ! -e "$(git rev-parse --git-common-dir)/sops-git-filters-first-list.lock" ]] ||
-		fail "the lock of the killed run is still there"
+	assert_eq "$(left_values)" "" "what the killed run left"
 	assert_eq "$(cat .env)" "A=1" ".env was decrypted"
+
+	# Another run wrote its list while this one wrote its values: that
+	# list is kept, and these values are taken back.
+	git config --local --unset-all "${ALLOW_KEY}"
+	run env SGF_STUB_MODE=other SGF_OTHER_LIST="kms ${KMS_ARN}" PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
+	assert_eq "${RC}" "0" "install.sh exit status when another run wrote the list"
+	assert_contains "${OUT}" "Key services: another run of install.sh wrote the list of this clone in the meantime; it is kept." "install.sh message"
+	assert_contains "${OUT}" "    kms ${KMS_ARN}"$'\n' "install.sh shows that list"
+	assert_eq "$(the_list)" "kms ${KMS_ARN}" "the list of the other run"
+	assert_eq "$(left_values)" "" "the values of this run"
 }
 
 # A clone without refs/remotes/origin/HEAD has no default branch to

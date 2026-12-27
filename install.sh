@@ -386,45 +386,41 @@ fi
 # git config --local --unset-all sops-git-filters.allow, then this
 # script.
 #
-# One first list at a time in a clone. Two runs at once (a setup script
-# that runs this in each worktree: they share the config) would write
-# into the same section, and one could make the other's half the list.
-# A directory under the common git directory is the lock: mkdir makes it
-# or fails, at once. A run that is going on keeps the other one out
-# (exit status 1, nothing written). One that was killed leaves it
-# behind, with its process id: the next run takes it over once that run
-# is over (sgf_left_behind, lib.sh). Under the lock, a list that a run
-# before wrote is kept like any other.
-SEED_LOCK="${GIT_COMMON_P}/sops-git-filters-first-list.lock"
-SEED_LOCK_HELD=0
+# Two runs at once in a clone (a setup script that runs this in each
+# worktree: they share the config) must not leave half a list. Each run
+# writes its values into a section of its own, named after the run: its
+# process id, host name and OSTYPE (sgf_work_dir_owner, lib.sh) and a
+# random number. No run touches the values of another, so none can make
+# another one's list half of it. A run that finds a list there when its
+# own values are written keeps that list. Two runs that get there at
+# the same moment both write theirs: the list then holds each value
+# twice (or the values of two commits, in a clone without a default
+# branch), and allows nothing that neither run would have.
+#
+# A run that is killed between two values (kill -9, a power loss) leaves
+# its section behind. Any later run removes it once that run is over:
+# its process is gone, on this host (sgf_process_gone, lib.sh). The
+# section of a run that cannot be asked (one on another host, or in a
+# container) stays; no script reads it, and
+# git config --local --remove-section removes it.
+SEED_PREFIX="sops-git-filters-first-list"
+while IFS= read -r seed_left; do
+	seed_left="${seed_left%.allow}"
+	[[ "${seed_left}" == "${SEED_PREFIX}."?* ]] || continue
+	IFS=' ' read -r seed_pid seed_host seed_kind _ <<<"${seed_left#"${SEED_PREFIX}".}" || true
+	if sgf_process_gone "${seed_pid}" "${seed_host}" "${seed_kind}"; then
+		git_cfg --remove-section "${seed_left}" 2>/dev/null || true
+	fi
+done <<<"$(git_cfg --name-only --get-regexp "^${SEED_PREFIX}\\." 2>/dev/null | sort -u)"
+SEED_SECTION=""
 SEED_DIR=""
 seed_cleanup() {
 	[[ -z "${SEED_DIR}" ]] || rm -rf -- "${SEED_DIR}"
-	[[ "${SEED_LOCK_HELD}" -eq 0 ]] || rm -rf -- "${SEED_LOCK}"
+	[[ -z "${SEED_SECTION}" ]] || git_cfg --remove-section "${SEED_SECTION}" 2>/dev/null || true
 }
-SEED_NEEDED=0
 if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
-	if ! mkdir -- "${SEED_LOCK}" 2>/dev/null &&
-		! { sgf_left_behind "${SEED_LOCK}" 10 && rm -rf -- "${SEED_LOCK}" && mkdir -- "${SEED_LOCK}" 2>/dev/null; }; then
-		echo "Error: another run of install.sh is writing the first list of key services of this clone" >&2
-		echo "(the directory ${SEED_LOCK} is there). Wait for it to end, then re-run this script." >&2
-		echo "If no such run is going on, remove that directory first." >&2
-		echo "No list of key services was written, and nothing was installed." >&2
-		exit 1
-	fi
-	SEED_LOCK_HELD=1
 	trap seed_cleanup EXIT
 	trap 'exit 1' HUP INT TERM
-	sgf_work_dir_owner >"${SEED_LOCK}/pid" || true
-	if [[ -z "$(git_effective --get-all "${SGF_ALLOW_KEY}")" ]]; then
-		SEED_NEEDED=1
-	else
-		seed_cleanup
-		SEED_LOCK_HELD=0
-		trap - EXIT HUP INT TERM
-	fi
-fi
-if [[ "${SEED_NEEDED}" -eq 1 ]]; then
 	SEED_COMMIT=""
 	SEED_FROM=""
 	if SEED_COMMIT="$(git -C "${TARGET_ROOT}" rev-parse -q --verify 'refs/remotes/origin/HEAD^{commit}' 2>/dev/null)"; then
@@ -550,35 +546,57 @@ if [[ "${SEED_NEEDED}" -eq 1 ]]; then
 	# Written whole or not at all. git config takes one value at a time,
 	# and half a list would be kept like a whole one: after a value it
 	# could not write, and after a kill -9 or a power loss between two
-	# values. So the values go into a section of their own, which no
+	# values. So the values go into the section of this run, which no
 	# script reads, and one rename of that section makes them the list
 	# (git writes its config to a lock file and renames that over it).
-	# What a killed run left in that section is removed first.
-	SEED_SECTION="sops-git-filters-first-list"
-	git_cfg --remove-section "${SEED_SECTION}" 2>/dev/null || true
+	# Before the rename, the section is read back: it holds exactly these
+	# values, or the list is not written. A run that took this one for
+	# one that is over (a process this host cannot see, with its host
+	# name) could have removed some of them.
+	SEED_SECTION="${SEED_PREFIX}.$(sgf_work_dir_owner) ${RANDOM}${RANDOM}"
+	seed_want="${ALLOW_SEED}"
+	[[ -n "${seed_want}" ]] || seed_want=$'none\n'
 	seed_written=1
-	if [[ -z "${ALLOW_SEED}" ]]; then
-		git_cfg "${SEED_SECTION}.allow" none || seed_written=0
-	else
-		while IFS= read -r service; do
-			[[ -n "${service}" ]] || continue
-			if ! git_cfg --add "${SEED_SECTION}.allow" "${service}"; then
-				seed_written=0
-				break
-			fi
-		done <<<"${ALLOW_SEED}"
+	while IFS= read -r service; do
+		[[ -n "${service}" ]] || continue
+		if ! git_cfg --add "${SEED_SECTION}.allow" "${service}"; then
+			seed_written=0
+			break
+		fi
+	done <<<"${seed_want}"
+	seed_changed=0
+	if [[ "${seed_written}" -eq 1 &&
+		"$(git_cfg --get-all "${SEED_SECTION}.allow" 2>/dev/null)"$'\n' != "${seed_want}" ]]; then
+		seed_changed=1
 	fi
-	if [[ "${seed_written}" -eq 1 ]]; then
-		git_cfg --rename-section "${SEED_SECTION}" "${SGF_ALLOW_KEY%.*}" || seed_written=0
+	seed_other=""
+	if [[ "${seed_written}" -eq 1 && "${seed_changed}" -eq 0 ]]; then
+		seed_other="$(git_effective --get-all "${SGF_ALLOW_KEY}")"
+		if [[ -z "${seed_other}" ]]; then
+			if git_cfg --rename-section "${SEED_SECTION}" "${SGF_ALLOW_KEY%.*}"; then
+				SEED_SECTION=""
+			else
+				seed_written=0
+			fi
+		fi
 	fi
 	if [[ "${seed_written}" -eq 0 ]]; then
-		git_cfg --remove-section "${SEED_SECTION}" 2>/dev/null || true
 		echo "Error: cannot write ${SGF_ALLOW_KEY} into .git/config (git's message is above)." >&2
 		echo "No list of key services was written." >&2
 		echo "Nothing was installed. Fix that and re-run this script." >&2
 		exit 1
 	fi
-	if [[ -z "${ALLOW_SEED}" ]]; then
+	if [[ "${seed_changed}" -eq 1 ]]; then
+		echo "Error: another run of install.sh changed the values this one wrote for the first list of key services." >&2
+		echo "No list of key services was written." >&2
+		echo "Nothing was installed. Re-run this script." >&2
+		exit 1
+	fi
+	if [[ -n "${seed_other}" ]]; then
+		echo "Key services: another run of install.sh wrote the list of this clone in the meantime; it is kept."
+		echo "  Check that each of them is yours:"
+		printf '%s\n' "${seed_other}" | sed 's/^/    /'
+	elif [[ -z "${ALLOW_SEED}" ]]; then
 		echo "Key services: this clone allows none from now on (${SGF_ALLOW_KEY} = none in .git/config)."
 		if [[ -n "${SEED_COMMIT}" ]]; then
 			echo "  Read from ${SEED_FROM}."
@@ -594,7 +612,7 @@ if [[ "${SEED_NEEDED}" -eq 1 ]]; then
 	fi
 	echo "  sops is not started on a file that names another key service. README, \"Allowed key services\"."
 	seed_cleanup
-	SEED_LOCK_HELD=0
+	SEED_SECTION=""
 	trap - EXIT HUP INT TERM
 fi
 sgf_allow_load "${TARGET_ROOT}"
