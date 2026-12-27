@@ -813,9 +813,11 @@ test_install_with_the_example_attributes_and_autocrlf() {
 # plaintext_left_behind <installed dir> : a file of a run that is over,
 # one of a run that is alive, one from years ago, and two with the name
 # install.sh of v4.1.0 and v5.0.0 gave them (no process id): one of half
-# an hour ago, one of now. Sets PLAIN_LIVE_PID, the process that stands
-# for the run that is alive: kill it at the end.
+# an hour ago, one of now. And three files from years ago with a name
+# install.sh never gives: they are someone else's. Sets PLAIN_LIVE_PID,
+# the process that stands for the run that is alive: kill it at the end.
 PLAIN_LIVE_PID=""
+PLAIN_GONE_PID=""
 plaintext_left_behind() {
 	local gone
 	sleep 60 &
@@ -830,12 +832,23 @@ plaintext_left_behind() {
 	printf 'A=what a killed run of v5.0.0 left\n' >"$1/plaintext.OLDNAM"
 	touch -t "$(minutes_ago 30)" "$1/plaintext.OLDNAM"
 	printf 'A=a run of v5.0.0 is about to rename this\n' >"$1/plaintext.NEWNAM"
+	printf 'notes\n' >"$1/plaintext.txt"
+	printf 'notes\n' >"$1/plaintext.${gone}.txt"
+	printf 'notes\n' >"$1/plaintext.notes.ABCDEF"
+	touch -t 202001010000 "$1/plaintext.txt" "$1/plaintext.${gone}.txt" "$1/plaintext.notes.ABCDEF"
+	PLAIN_GONE_PID="${gone}"
 }
 
 # assert_plaintext_swept <installed dir> <who> : what plaintext_left_behind
 # made, after a sweep
 assert_plaintext_swept() {
-	assert_eq "$(cd "$1" && echo plaintext.*)" "plaintext.${PLAIN_LIVE_PID}.LIVE01 plaintext.NEWNAM" "$2: the files that are left"
+	local name
+	for name in "${PLAIN_GONE_PID}.DEAD01" "${PLAIN_LIVE_PID}.OLD001" OLDNAM; do
+		[[ ! -e "$1/plaintext.${name}" ]] || fail "$2: plaintext.${name} is still there"
+	done
+	for name in "${PLAIN_LIVE_PID}.LIVE01" NEWNAM txt "${PLAIN_GONE_PID}.txt" notes.ABCDEF; do
+		[[ -f "$1/plaintext.${name}" ]] || fail "$2: plaintext.${name} was removed"
+	done
 }
 
 test_install_removes_the_plaintext_a_killed_run_left_behind() {
@@ -859,6 +872,7 @@ test_install_removes_the_plaintext_a_killed_run_left_behind() {
 	assert_contains "${OUT}" "plaintext.OLDNAM: an install.sh that was killed left it behind" "install.sh names what it removed"
 	assert_not_contains "${OUT}" "LIVE01" "install.sh output"
 	assert_not_contains "${OUT}" "NEWNAM" "install.sh output"
+	assert_not_contains "${OUT}" "plaintext.txt" "install.sh output"
 	assert_not_contains "${OUT}" "A=what a killed run left" "install.sh output"
 }
 
@@ -917,6 +931,43 @@ STUB
 	assert_eq "$(git status --porcelain)" "" "git status"
 }
 
+# Something removes the new file right after install.sh made it (the
+# sweep of a run on another host, which cannot see this process). The
+# write then makes another file, with the umask's mode. It must not
+# reach the working tree like that: the hardening fails here, and the
+# working copy still has mode 0600.
+test_install_does_not_move_a_file_of_the_umask_mode_into_the_working_tree() {
+	new_repo origin
+	printf 'A=1\n' >.env
+	printf 'B=2\n' >run.secret
+	chmod +x run.secret
+	git add .env run.secret
+	git commit -q -m "two secrets"
+	cd ..
+
+	umask 022
+	fresh_clone origin clone
+	printf '#!/usr/bin/env bash\necho "harden-permissions.sh: simulated failure" >&2\nexit 1\n' >"${TOOL}/harden-permissions.sh"
+	stub ../fakebin mktemp <<'STUB'
+case " $* " in
+*"/plaintext."*)
+	made="$("${REAL}" "$@")" || exit 1
+	rm -f -- "${made}"
+	printf '%s\n' "${made}"
+	exit 0
+	;;
+esac
+exec "${REAL}" "$@"
+STUB
+	run env PATH="${PWD}/../fakebin:${PATH}" "${TOOL}/install.sh"
+	assert_eq "${RC}" "3" "install.sh exit status"
+	assert_contains "${OUT}" "HARDENING OF FILE MODES FAILED" "install.sh report"
+	assert_eq "$(cat .env run.secret)" "$(printf 'A=1\nB=2')" "working copies"
+	assert_mode .env "600" "mode of .env"
+	assert_mode run.secret "700" "mode of the executable secret"
+	assert_eq "$(find "$(installed_dir)" -name 'plaintext.*')" "" "files left next to the installed copy"
+}
+
 # Only next to an installed copy: a directory without the file INSTALLED
 # (a checkout of the tool, say) keeps its files, whatever their name and
 # age. And a file that is no plaintext.* file stays next to the
@@ -934,10 +985,11 @@ test_install_plaintext_sweep_leaves_other_directories_alone() {
 	touch -t 202001010000 "checkout/plaintext.${gone}.NOTES1" checkout/plaintext.txt
 	printf 'A=1\n' >"installed/plaintext.${gone}.DEAD01"
 	printf 'x\n' >installed/lib.sh
-	touch -t 202001010000 installed/lib.sh
+	printf 'notes\n' >installed/plaintext.txt
+	touch -t 202001010000 installed/lib.sh installed/plaintext.txt
 	assert_eq "$(sgf_sweep_plaintext "${PWD}/checkout")" "" "what the sweep removed in a directory without INSTALLED"
 	assert_eq "$(cd checkout && echo plaintext.*)" "plaintext.${gone}.NOTES1 plaintext.txt" "the files of that directory"
 	assert_eq "$(sgf_sweep_plaintext "${PWD}/installed")" "${PWD}/installed/plaintext.${gone}.DEAD01" "what the sweep removed next to an installed copy"
-	assert_eq "$(cd installed && echo *)" "INSTALLED lib.sh" "the files next to the installed copy"
+	assert_eq "$(cd installed && echo *)" "INSTALLED lib.sh plaintext.txt" "the files next to the installed copy"
 	assert_eq "$(sgf_sweep_plaintext "")" "" "what the sweep removed without a directory"
 }
