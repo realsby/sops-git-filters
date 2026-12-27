@@ -30,7 +30,7 @@
 # within the first 8 KiB of this file: it is read as text, never by
 # running the file, and only that much of the file is read.
 # shellcheck disable=SC2034  # read by install.sh
-SGF_VERSION="4.1.0"
+SGF_VERSION="5.0.0"
 
 # Oldest sops this tool accepts: the first release that keeps to
 # SOPS_HC_VAULT_ALLOWLIST, the Vault addresses it may contact. The
