@@ -734,6 +734,20 @@ if [[ "${sweep_failed}" -eq 1 ]]; then
 	echo "⚠  Could not remove a directory that a killed merge or re-key left behind in" >&2
 	echo "   ${WORKTREE_GIT_DIR} (sops-merge.* or sops-rekey.*). A merge's holds plaintext: remove it by hand." >&2
 fi
+# The same for a file that a run of this script left when it was killed
+# while it wrote the plaintext of a secret (the loop below; lib.sh,
+# sgf_sweep_plaintext). The smudge filter does it later too.
+sweep_failed=0
+REMOVED_PLAINTEXT="$(sgf_sweep_plaintext "${INSTALL_DIR}")" || sweep_failed=1
+while IFS= read -r removed; do
+	[[ -n "${removed}" ]] || continue
+	sgf_quote_name "${removed}"
+	echo "Removed ${REPLY}: an install.sh that was killed left it behind, with a secret in clear."
+done <<<"${REMOVED_PLAINTEXT}"
+if [[ "${sweep_failed}" -eq 1 ]]; then
+	echo "⚠  Could not remove a file that a killed install.sh left behind in" >&2
+	echo "   ${INSTALL_DIR} (plaintext.*). It holds a secret in clear: remove it by hand." >&2
+fi
 
 # ── Ignore inode change times ────
 # A chmod of a secret changes the file's inode change time (ctime) after
@@ -953,21 +967,30 @@ while IFS= read -r -d '' record; do
 		# makes the new file with mode 0600, which holds where a directory
 		# has a default ACL too (a umask does not); 0700 for a file tracked
 		# as executable. It is made under the git directory (INSTALL_DIR,
-		# mode 0700), so that one left behind by a kill -9 is never staged.
+		# mode 0700), so that one left behind by a kill -9 is never staged;
+		# its name holds the process id of this run, and a later run or a
+		# checkout removes it once this run is over (sgf_sweep_plaintext).
 		# There it gets the group of the git directory, so it takes the
-		# group of the working copy before anything is written: the one
-		# its directory gives a new file (a setgid directory of a deploy
-		# group, say). SOPS_FILE_MODE=640 opens it to that group, and to
-		# no other. mv renames it over the working copy; on another file
+		# group of the working copy before it leaves that directory: the
+		# one its directory gives a new file (a setgid directory of a
+		# deploy group, say). SOPS_FILE_MODE=640 opens it to that group,
+		# and to no other. The mode is set again after the write, and the
+		# group is taken after that. Should something remove the new file
+		# in between (the sweep of a run that cannot see this process),
+		# the write makes another one, with the umask's mode and the
+		# group of the git directory: it never leaves the git directory
+		# like that. mv renames it over the working copy; on another file
 		# system it removes the working copy first and copies (POSIX),
 		# which gives a new file too. The hardening below then sets the
 		# final mode (SOPS_FILE_MODE). When a step fails (a directory you
 		# cannot write to, a group you are not in), the working copy stays
 		# as it was, and the file is listed at the end.
-		if ! PLAIN_TMP="$(mktemp "${INSTALL_DIR}/plaintext.XXXXXX")" ||
-			! take_group_of "${f}" "${PLAIN_TMP}" ||
+		plain_mode=600
+		[[ "${index_mode}" != "100755" ]] || plain_mode=700
+		if ! PLAIN_TMP="$(mktemp "${INSTALL_DIR}/plaintext.$$.XXXXXX")" ||
 			! printf '%s' "${SGF_CONTENT}" >"${PLAIN_TMP}" ||
-			{ [[ "${index_mode}" == "100755" ]] && ! chmod u+x "${PLAIN_TMP}"; } ||
+			! chmod "${plain_mode}" "${PLAIN_TMP}" ||
+			! take_group_of "${f}" "${PLAIN_TMP}" ||
 			! mv -f -- "${PLAIN_TMP}" "${f}"; then
 			[[ -z "${PLAIN_TMP}" ]] || rm -f -- "${PLAIN_TMP}"
 			PLAIN_TMP=""

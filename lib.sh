@@ -2331,3 +2331,50 @@ sgf_sweep_work_dirs() {
 	sgf_sweep_left_behind "$1" sops-rekey 1440 || status=1
 	return "${status}"
 }
+
+# sgf_sweep_plaintext <directory of the installed copy> : removes each
+# file that a killed install.sh left there, and prints its path. install.sh writes the plaintext of a secret into such a file and
+# renames it over the working copy at once (install.sh, "Re-smudged");
+# after a kill -9 or a power loss in between, the file stays, with a
+# secret in clear. Its name holds the process id of its run:
+# plaintext.<pid>.XXXXXX. It goes
+#   - when that process is gone (sgf_process_gone, asked on this host:
+#     a run on another host that loses its file this way leaves the
+#     working copy as ciphertext and lists it as not replaced);
+#   - or when the file is older than a day;
+#   - or, for a name without a process id (plaintext.XXXXXX, from
+#     install.sh of v4.1.0 and v5.0.0), when it is older than 10
+#     minutes: a run keeps such a file for a moment only.
+# Only a file with one of these two names (six letters or digits in the
+# place of XXXXXX): plaintext.txt stays. And only in a directory that
+# holds the file INSTALLED, which install.sh writes: a script started
+# from a checkout of the tool removes nothing there. Bash alone looks for the files: when there is none, no process
+# is started. A file of another user is never removed. Returns 1 when
+# one could not be removed (it is not printed then).
+sgf_sweep_plaintext() {
+	local file name pid status=0
+	[[ -n "$1" && -f "$1/INSTALLED" ]] || return 0
+	for file in "$1"/plaintext.*; do
+		[[ -f "${file}" && ! -L "${file}" && -O "${file}" ]] || continue
+		name="${file##*/plaintext.}"
+		pid=""
+		if [[ "${name}" == *.* ]]; then
+			pid="${name%%.*}"
+			name="${name#*.}"
+			[[ -n "${pid}" && "${pid}" != *[!0-9]* ]] || continue
+		fi
+		[[ "${#name}" -eq 6 && "${name}" != *[!A-Za-z0-9]* ]] || continue
+		if [[ -n "${pid}" ]]; then
+			sgf_process_gone "${pid}" "" "" ||
+				[[ -n "$(find "${file}" -maxdepth 0 -mmin +1440 2>/dev/null)" ]] || continue
+		else
+			[[ -n "$(find "${file}" -maxdepth 0 -mmin +10 2>/dev/null)" ]] || continue
+		fi
+		if rm -f -- "${file}" 2>/dev/null; then
+			printf '%s\n' "${file}"
+		else
+			status=1
+		fi
+	done
+	return "${status}"
+}

@@ -158,8 +158,10 @@ if [[ "${status}" -eq 0 ]]; then
 	# What a merge or a re-key that was killed left under the git
 	# directory (lib.sh): a merge's holds plaintext. A checkout is the git
 	# command that comes next most often. When there is nothing, this
-	# starts no process.
+	# starts no process. The same for a file with a secret in clear that
+	# a killed install.sh left next to the installed copy.
 	sgf_sweep_work_dirs "${GIT_DIR_ABS}" >/dev/null 2>&1 || true
+	sgf_sweep_plaintext "${SCRIPT_DIR}" >/dev/null 2>&1 || true
 	exit 0
 fi
 
