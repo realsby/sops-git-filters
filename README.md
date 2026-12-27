@@ -217,9 +217,9 @@ Updating later: check out the latest release tag, not `main` (`main` is where th
 
 ```sh
 git -C utilities/sops-git-filters fetch --tags origin
-git -C utilities/sops-git-filters -c gpg.ssh.allowedSignersFile="$HOME/.config/git/sops-git-filters.allowed_signers" verify-tag v4.1.0
-git -C utilities/sops-git-filters checkout v4.1.0     # the latest tag on the releases page
-git add utilities/sops-git-filters && git commit -m "sops-git-filters v4.1.0"
+git -C utilities/sops-git-filters -c gpg.ssh.allowedSignersFile="$HOME/.config/git/sops-git-filters.allowed_signers" verify-tag v5.0.0
+git -C utilities/sops-git-filters checkout v5.0.0     # the latest tag on the releases page
+git add utilities/sops-git-filters && git commit -m "sops-git-filters v5.0.0"
 ./utilities/sops-git-filters/install.sh
 ```
 
@@ -240,7 +240,7 @@ If you only want the commit-time guard (e.g. filters are managed some other way)
 default_install_hook_types: [pre-commit, pre-merge-commit]
 repos:
   - repo: https://github.com/realsby/sops-git-filters
-    rev: v4.1.0
+    rev: v5.0.0
     hooks:
       - id: sops-encryption-guard
         stages: [pre-commit, pre-merge-commit]
@@ -264,7 +264,7 @@ The first word only names the key in git's messages. Do not take the key from th
 Then check each new tag before you use it: in the submodule (option A), or in a clone of this repository before you copy its scripts (B) or name it as `rev` (C):
 
 ```sh
-git -C utilities/sops-git-filters -c gpg.ssh.allowedSignersFile="$HOME/.config/git/sops-git-filters.allowed_signers" verify-tag v4.1.0
+git -C utilities/sops-git-filters -c gpg.ssh.allowedSignersFile="$HOME/.config/git/sops-git-filters.allowed_signers" verify-tag v5.0.0
 ```
 
 A good tag prints `Good "git" signature for sops-git-filters with RSA key SHA256:WJAOPWhkgbNoQG3TkXlo80RLUFJOOYefxGdImDh5PVo` and exits 0. Anything else means: do not use that tag, and report it as [SECURITY.md](SECURITY.md) says. Mind that a tag signed with another key also starts with `Good "git" signature`, then names no one (`with ED25519 key ...`), prints `No principal matched.` and exits 1; a tag without a signature prints `no signature found`. `git tag -v`, with the same `-c` option, is the same check. The pre-commit framework (option C) checks out the `rev` you name without checking a signature.
@@ -524,7 +524,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: realsby/sops-git-filters@v4.1.0
+      - uses: realsby/sops-git-filters@v5.0.0
 ```
 
 Pin a release tag, as above, or the commit of one (`realsby/sops-git-filters@<commit>`, with the tag in a comment). A `v*` tag of this repository cannot be moved or deleted (see [Repository policy](#repository-policy)); a commit is the pin that does not depend on that. Do not use `@main`, where the work between two releases happens.
@@ -538,7 +538,7 @@ Its name, its input and what a failed step means stay the same within a major ve
 On any other CI, clone a release tag of this repository and run the script from the top of your checkout:
 
 ```sh
-git clone --quiet --depth 1 --branch v4.1.0 https://github.com/realsby/sops-git-filters.git "${TMPDIR:-/tmp}/sops-git-filters"
+git clone --quiet --depth 1 --branch v5.0.0 https://github.com/realsby/sops-git-filters.git "${TMPDIR:-/tmp}/sops-git-filters"
 "${TMPDIR:-/tmp}/sops-git-filters/encryption-guard.sh"
 ```
 
