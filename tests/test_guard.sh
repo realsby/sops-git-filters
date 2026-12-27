@@ -252,6 +252,80 @@ test_guard_blocks_plaintext_after_a_nul_byte() {
 	assert_eq "${RC}" "0" "guard exit status for the plain document"
 }
 
+# For DOS a Ctrl-Z byte (0x1a) ends a text file, and a program that
+# reads text the DOS way stops there. An awk that did would see a
+# complete SOPS document and never the plaintext behind the byte. The
+# guard refuses such a blob whatever the awk at hand does: with the byte
+# behind the document, and in the middle of it.
+test_guard_blocks_plaintext_after_a_ctrl_z_byte() {
+	unfiltered_repo dotenv
+	printf 'A=1\n' | sops encrypt --input-type dotenv --output-type dotenv --filename-override any.env >../doc.env
+	{
+		cat ../doc.env
+		printf '\032DB_PASSWORD=hunter2\n'
+	} >../dotenv.blob
+	stage_raw .env ../dotenv.blob
+	assert_eq "$(stored .env | tr -cd '\032' | wc -c | tr -d ' ')" "1" "test fixture: one Ctrl-Z byte in the index"
+	run "${TOOL}/encryption-guard.sh"
+	assert_ne "${RC}" "0" "guard exit status (dotenv, the byte behind the document)"
+	assert_contains "${OUT}" "- .env  (" "guard names the file"
+	assert_not_contains "${OUT}" "hunter2" "guard output"
+
+	# The byte on a line of its own, then the plaintext.
+	{
+		cat ../doc.env
+		printf '\032\nDB_PASSWORD=hunter2\n'
+	} >../dotenv.blob
+	stage_raw .env ../dotenv.blob
+	run "${TOOL}/encryption-guard.sh"
+	assert_ne "${RC}" "0" "guard exit status (dotenv, the byte on a line of its own)"
+	assert_contains "${OUT}" "- .env  (" "guard names the file"
+
+	# The same document without the byte and the plaintext passes.
+	stage_raw .env ../doc.env
+	run "${TOOL}/encryption-guard.sh"
+	assert_eq "${RC}" "0" "guard exit status for the plain document (dotenv)"
+	cd ..
+
+	git_init repo2
+	cd repo2 || exit 1
+	vendor_tool
+	write_sops_yaml
+	printf '*.secret filter=sops diff=sops\n' >.gitattributes
+	git add -A
+	git commit -q -m scaffold
+	printf 'x\n' | sops encrypt --input-type binary --output-type json --filename-override any.secret >../doc.json
+	assert_contains "$(sed -n 2p ../doc.json)" '"data": "ENC[AES256_GCM' "test fixture: line 2 holds the data"
+
+	# json: the byte and the plaintext behind the document.
+	{
+		cat ../doc.json
+		printf '\032DB_PASSWORD=hunter2\n'
+	} >../json.blob
+	stage_raw key.secret ../json.blob
+	run "${TOOL}/encryption-guard.sh"
+	assert_ne "${RC}" "0" "guard exit status (json, the byte behind the document)"
+	assert_contains "${OUT}" "- key.secret  (" "guard names the file"
+	assert_not_contains "${OUT}" "hunter2" "guard output"
+
+	# json: the byte follows a valid line of the document.
+	{
+		sed -n 1p ../doc.json
+		sed -n 2p ../doc.json | tr -d '\n'
+		printf '\032 DB_PASSWORD=hunter2\n'
+		sed -n '3,$p' ../doc.json
+	} >../json.blob
+	stage_raw key.secret ../json.blob
+	run "${TOOL}/encryption-guard.sh"
+	assert_ne "${RC}" "0" "guard exit status (json, the byte in the document)"
+	assert_contains "${OUT}" "- key.secret  (" "guard names the file"
+	assert_not_contains "${OUT}" "hunter2" "guard output"
+
+	stage_raw key.secret ../doc.json
+	run "${TOOL}/encryption-guard.sh"
+	assert_eq "${RC}" "0" "guard exit status for the plain document (json)"
+}
+
 # Git never filters a symlink, so there is nothing to encrypt.
 test_guard_ignores_symlinks() {
 	needs_symlinks
