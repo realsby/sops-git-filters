@@ -991,6 +991,39 @@ test_allow_install_writes_no_list_while_local_attributes_hide_a_secret() {
 	assert_eq "$(cat .env)" "A=1" ".env without the line"
 }
 
+# A macro that only the .gitattributes of the default branch defines.
+# On another branch, a line of .git/info/attributes that sets it does
+# nothing to the files there, but in the index of the default branch it
+# takes .env off the files git marks: install.sh checks such lines
+# against that commit, and writes no list while one is there.
+test_allow_install_checks_local_attributes_against_the_default_branch() {
+	new_repo origin
+	printf 'A=1\n' >.env
+	git add .env
+	git commit -q -m "add .env"
+	set_list none "kms ${KMS_ARN}"
+	stored .env | with_kms_key "${KMS_ARN}" | commit_blob .env "re-keyed for a KMS key"
+	git branch old
+	printf '[attr]plain -filter\n' >>.gitattributes
+	git add .gitattributes
+	git commit -q -m "a macro"
+	cd ..
+	fresh_clone origin clone
+	git checkout -q old
+	printf '.env plain\n' >>.git/info/attributes
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "1" "install.sh exit status with the line"
+	assert_contains "${OUT}" "info/attributes:1: .env plain"$'\n' "install.sh names the line"
+	assert_contains "${OUT}" "No list of key services was written, and nothing was installed." "install.sh says what it did not do"
+	assert_eq "$(the_list)" "" "the list with the line"
+	[[ ! -e "$(installed_dir)" ]] || fail "install.sh installed the copy with the line"
+
+	: >.git/info/attributes
+	run "${TOOL}/install.sh"
+	assert_eq "${RC}" "0" "install.sh exit status without the line"
+	assert_eq "$(the_list)" "kms ${KMS_ARN}" "the list without the line"
+}
+
 # One first list at a time: while another run holds the lock (its
 # process is alive), install.sh writes nothing, installs nothing and
 # leaves that lock alone. Once that run is over, the lock is taken over.

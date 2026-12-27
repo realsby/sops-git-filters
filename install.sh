@@ -438,15 +438,37 @@ if [[ "${SEED_NEEDED}" -eq 1 ]]; then
 	fi
 	ALLOW_SEED=""
 	if [[ -n "${SEED_COMMIT}" ]]; then
+		# A list that cannot be made must not look like "no key service is
+		# named", and a secret that cannot be read must not be left out of
+		# it: either would be written down for good, and no later run adds
+		# to a list. So every failure here ends this script, before
+		# anything is written. core.splitIndex: a split index would leave a
+		# shared part under the git directory.
+		if ! SEED_DIR="$(mktemp -d)"; then
+			echo "Error: cannot make a temporary directory (mktemp -d) to list the secrets of ${SEED_FROM}." >&2
+			echo "No list of key services was written, and nothing was installed. Fix that and re-run this script." >&2
+			exit 1
+		fi
+		# GIT_INDEX_FILE before a command, or a function: bash hands it to
+		# that one call and to the commands it starts, and keeps it no
+		# longer.
+		if ! GIT_INDEX_FILE="${SEED_DIR}/index" git -C "${TARGET_ROOT}" -c core.splitIndex=false read-tree "${SEED_COMMIT}"; then
+			echo "Error: cannot read the tree of ${SEED_FROM} into a temporary index (git's message is above)." >&2
+			echo "No list of key services was written, and nothing was installed. Fix that and re-run this script." >&2
+			exit 1
+		fi
 		# A line such as ".env -filter" in .git/info/attributes (or in
 		# core.attributesFile) counts in the index of that commit too:
 		# check-attr --cached reads those files. A secret it takes the
 		# filter off would be left out of the list, and stay left out. So
 		# such a line, or such a file that cannot be read, stops this
 		# script before anything is written (sgf_attribute_overrides,
-		# lib.sh; later runs report the lines with exit status 3).
+		# lib.sh; later runs report the lines with exit status 3). It is
+		# checked against the index of that commit: a macro such a line
+		# sets can be defined in the .gitattributes of that commit alone.
 		seed_overrides_status=0
-		seed_overrides="$(sgf_attribute_overrides "${TARGET_ROOT}" install.sh)" || seed_overrides_status=$?
+		seed_overrides="$(GIT_INDEX_FILE="${SEED_DIR}/index" sgf_attribute_overrides "${TARGET_ROOT}" install.sh)" ||
+			seed_overrides_status=$?
 		if [[ "${seed_overrides_status}" -ne 0 || -n "${seed_overrides}" ]]; then
 			if [[ -n "${seed_overrides}" ]]; then
 				echo "Error: these lines set the filter attribute, or a macro that can, in a file that no commit carries:" >&2
@@ -460,22 +482,7 @@ if [[ "${SEED_NEEDED}" -eq 1 ]]; then
 			echo "No list of key services was written, and nothing was installed. Fix that and re-run this script." >&2
 			exit 1
 		fi
-		# A list that cannot be made must not look like "no key service is
-		# named", and a secret that cannot be read must not be left out of
-		# it: either would be written down for good, and no later run adds
-		# to a list. So every failure here ends this script, before
-		# anything is written. core.splitIndex: a split index would leave a
-		# shared part under the git directory.
-		if ! SEED_DIR="$(mktemp -d)"; then
-			echo "Error: cannot make a temporary directory (mktemp -d) to list the secrets of ${SEED_FROM}." >&2
-			echo "No list of key services was written, and nothing was installed. Fix that and re-run this script." >&2
-			exit 1
-		fi
-		if ! SEED_LISTING="$(
-			export GIT_INDEX_FILE="${SEED_DIR}/index"
-			git -C "${TARGET_ROOT}" -c core.splitIndex=false read-tree "${SEED_COMMIT}" &&
-				sgf_managed_entries "${TARGET_ROOT}" install.sh "no list of key services was written"
-		)"; then
+		if ! SEED_LISTING="$(GIT_INDEX_FILE="${SEED_DIR}/index" sgf_managed_entries "${TARGET_ROOT}" install.sh "no list of key services was written")"; then
 			echo "Error: cannot list the SOPS-managed files of ${SEED_FROM} (git's message is above)." >&2
 			echo "No list of key services was written, and nothing was installed. Fix that and re-run this script." >&2
 			exit 1
