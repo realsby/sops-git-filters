@@ -2,6 +2,63 @@
 
 Every release is a tag. The same notes are on the [releases page](https://github.com/realsby/sops-git-filters/releases). After an update, run `install.sh` again in every clone.
 
+## v5.0.0 — 2026-12-27
+
+[All changes since v4.1.0](https://github.com/realsby/sops-git-filters/compare/v4.1.0...v5.0.0)
+
+Everyone should update: before this version, a secret file on a branch you had only fetched could make `sops` send your Vault token to an address the file picked. After the update, run `install.sh` again in every clone: git runs the copy under the git directory, and that copy stays at v4.1.0 until `install.sh` replaces it. This time `install.sh` needs `sops` 3.13.0 or newer, and its first run writes the clone's list of key services; "Upgrading" below has the steps. Then run `check.sh` to see that the clone is set up right.
+
+### Why this is a major version
+
+Two things stop a working setup until you act.
+
+**Every clone now has a list of the key services `sops` may contact, and it is on by default.** A stored file names the key service that holds its data key, and git decrypts any blob it shows. A file on a branch you had only fetched was enough to make `sops` send your Vault token to an address the file picked, or call AWS for a key in another account. Now each script reads those names first, and starts `sops` only when the list of the clone (`sops-git-filters.allow` in `.git/config`) allows every one of them. When a file names a key service that the list does not hold, git stops until you add it.
+
+**`install.sh` now needs `sops` 3.13.0 or newer and stops on an older one.** 3.13.0 is the first `sops` that keeps to a list of Vault addresses (`SOPS_HC_VAULT_ALLOWLIST`). The scripts hand it the Vault addresses of the clone's list, so the `.sops.yaml` of a branch you checked out cannot make `sops` send your Vault token elsewhere when it encrypts. `sops` 3.12 ignores that variable.
+
+### Upgrading
+
+1. Install `sops` 3.13.0 or newer on every machine that uses the filters, CI included.
+2. Check out the tag in the submodule (or replace your vendored copy).
+3. Run `install.sh` in every clone. On this first run it writes the list: the key services that the secrets of the default branch name (the commit `origin/HEAD` points to; for AWS KMS the full ARN of each key, with the role if the entry has one), or `none` for a repository with age or PGP keys only. It prints them, and the commit it read: check that each is yours. Nothing else is needed for a repository that keeps its key services. In a clone without `origin/HEAD` (no remote named `origin`, a CI checkout) it reads the commit that is checked out, and says so.
+4. If `install.sh` ends with "KEY SERVICES THIS CLONE DOES NOT ALLOW" and exit status 3, the branch you are on names a key service that the default branch does not. If it is yours, run the line it prints. The same goes for older versions of a secret that name a key service you retired: they stop `git log -p` and a checkout of an old tag until you allow that one too.
+5. When your team adds a key service later, every clone must allow it: `git config --local --add sops-git-filters.allow 'kms arn:aws:kms:eu-central-1:123456789012:*'`. The message of a refused command prints the line for the key it met. Put it into the pull request that adds the key, and run it before you pull, also on a server or a CI runner that keeps its clone between runs.
+6. To get the behaviour of v4 back: `git config --local --add sops-git-filters.allow any` (`--global` for all your clones).
+
+Secrets in git need no change. See "Allowed key services" in the README for the values, how they are compared, and what the list cannot check.
+
+### Security
+
+- **`sops` is started only for key services the clone allows.** Before, a managed file in someone else's branch could name any key service, and `git diff`, `git log -p`, `git show`, a checkout or a merge made `sops` contact it with your credentials: with HashiCorp Vault it sent the token in `VAULT_TOKEN` or in `~/.vault-token` to the address in the file, also in a repository that uses age keys only. The smudge filter, the clean filter, the merge driver, `install.sh`, `preflight.sh` and `rekey.sh` now read the key services a stored file names before they start `sops`, and stop when one is not on the list `sops-git-filters.allow`. `age` and PGP keys always pass. `rekey.sh --check` contacts no key service and is not held to the list.
+
+  Advisory: [GHSA-rwjh-h6f5-f98g](https://github.com/realsby/sops-git-filters/security/advisories/GHSA-rwjh-h6f5-f98g).
+
+- **A Vault that only `.sops.yaml` names gets no token.** The scripts hand the Vault addresses of the list to `sops` (`SOPS_HC_VAULT_ALLOWLIST`), which then refuses any other address when it encrypts.
+- **The clean filter and `rekey.sh` do not stage a result that names a key service outside the list.** The keys `sops` encrypts for come from `.sops.yaml`, which cannot be checked beforehand; a `.sops.yaml` that someone changed no longer passes unseen. A cloud KMS it names has seen a call by then.
+
+### Behaviour changes
+
+- **`install.sh` refuses `sops` 3.12.x.** A clone that is already set up keeps running the copy installed before, until `install.sh` succeeds there.
+- **`install.sh` writes `sops-git-filters.allow` on its first run in a clone**, from the secrets of the default branch, and prints it, unless git reads a value of that setting from anywhere (your own config counts). Later runs keep it, list tracked files that name a key service outside it, and exit 3 for them. While an attribute line that no commit carries sets the filter attribute (`.env -filter` in `.git/info/attributes`, or a macro that the default branch defines), the first run writes no list, installs nothing and exits 1: such a line could leave a secret's key service off the list.
+- **A git command stops at a file that names a key service outside the list**, with the `git config` line that allows it. `preflight.sh` exits 1 for such a file, and `rekey.sh` and `rekey.sh --dry-run` fail on it.
+- **`check.sh` has a sixth check, `services`**: the values git reads for the list and where each comes from. A clone without a list fails it (run `install.sh`); a list that holds `any` is a warning.
+- **A new repository with a key service in `.sops.yaml`** needs that key service on the list before the first `git add` of a secret; the message prints the line.
+- **The smudge filter does not start `sops` on a json blob that is not a complete SOPS document.** It says what the check found. No script starts `sops` on a file with a control character, or with a KMS ARN that is not in the form AWS gives it. With `any` they start `sops` on everything, as before.
+- **The merge driver refuses a version that is a SOPS document with NUL bytes.**
+- The scripts set `SOPS_HC_VAULT_ALLOWLIST` for `sops`; a value in your environment is replaced (not with `any`).
+
+### Fixed
+
+- `harden-permissions.sh` prints a control character in the name of a file it cannot `chmod` as `?`. It printed the name raw, so a newline could add lines to its message and an ESC could send escape sequences to the terminal. It runs without `lib.sh`, so it does not quote the name as the other scripts do. With `xpg_echo` exported in `BASHOPTS` it no longer turns a backslash sequence in a name into a control character.
+
+### Documentation
+
+- A new README section, "Allowed key services". The security model no longer lists foreign key services under "What you must still do"; what is left is the `.sops.yaml` of a branch you check out. "Downgrading and removing" names the new setting.
+
+### CI
+
+- The tests run with `sops` 3.13.0 in place of 3.12.1, so four jobs have a new name: `tests (ubuntu-24.04|macos-15, sops 3.13.0, classic|pq)`.
+
 ## v4.1.0 — 2026-12-20
 
 [All changes since v4.0.1](https://github.com/realsby/sops-git-filters/compare/v4.0.1...v4.1.0)
